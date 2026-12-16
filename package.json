@@ -1,0 +1,29 @@
+{
+  "name": "kuvafleet",
+  "version": "1.0.0",
+  "description": "Zero-touch, auto-discovery companion for Kuvasz Uptime and Docker.",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx watch src/index.ts",
+    "test": "tsx --test \"test/**/*.test.ts\"",
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\""
+  },
+  "keywords": [
+    "kuvasz",
+    "kuvasz-uptime",
+    "docker",
+    "monitoring",
+    "auto-discovery",
+    "homelab"
+  ],
+  "author": "OtterBoops",
+  "license": "SEE LICENSE IN LICENSE",
+  "devDependencies": {
+    "@types/node": "^22.10.1",
+    "prettier": "^3.4.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

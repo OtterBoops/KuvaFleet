@@ -1,0 +1,133 @@
+# KuvaFleet
+
+Zero-touch Docker auto-discovery companion for [Kuvasz Uptime](https://kuvasz-uptime.dev).
+
+Adding monitor entries to Kuvasz for every single service across dozens of compose files gets old fast. KuvaFleet takes the opposite approach: **mount the Docker socket and monitor everything by default.** It reads the Docker socket, discovers containers, and creates native Kuvasz Docker monitors through the v2 REST API, tagged with each container's Docker Compose project as its category.
+
+---
+
+## What it does
+
+- **Zero-touch discovery:** Watches `/var/run/docker.sock` and creates native Kuvasz Docker monitors via `POST /api/v2/docker-monitors`.
+- **Category grouping:** Sets each monitor's `category` from the Compose project (`com.docker.compose.project`), the `kuvafleet.group` label, or `DEFAULT_GROUP`.
+- **Opt-out filtering:** Exclude temp or internal containers with wildcard environment variables or a single label.
+- **Lightweight:** Single small container, zero runtime dependencies, uses Node's built-in `fetch`.
+
+Each monitor is created with `name`, `dockerHost`, `container`, `category`, `uptimeCheckInterval` (minimum 5 seconds, default 60), `enabled: true`, `metricsHistoryEnabled`, `restartAlertEnabled`, and `metaValues: { managedBy: "kuvafleet" }`.
+
+---
+
+## Quick Start
+
+Create a Kuvasz configuration file next to your compose file. Kuvasz reads it from `/config/kuvasz.yml` and needs a Docker host entry that matches `KUVASZ_DOCKER_HOST`:
+
+```yaml
+# kuvasz.yml
+docker-hosts:
+  - name: "local"
+    url: "unix:///var/run/docker.sock"
+```
+
+Then add Kuvasz and KuvaFleet to the same compose file (see `compose.example.yaml` for a complete stack with PostgreSQL):
+
+```yaml
+services:
+  kuvasz:
+    image: kuvaszmonitoring/kuvasz:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      ADMIN_USER: admin
+      ADMIN_PASSWORD: "change-me-admin-password"
+      ADMIN_API_KEY: "replace-with-a-random-api-key-at-least-16-chars"
+      # Add DATABASE_HOST, DATABASE_USER and DATABASE_PASSWORD for your PostgreSQL instance.
+      # Kuvasz requires PostgreSQL; see https://kuvasz-uptime.dev/setup/installation/
+    volumes:
+      - ./kuvasz.yml:/config/kuvasz.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    # Required if Kuvasz runs non-root: match your host's `getent group docker | cut -d: -f3`
+    # group_add:
+    #   - "988"
+
+  kuvafleet:
+    image: ghcr.io/otterboops/kuvafleet:latest
+    restart: unless-stopped
+    depends_on:
+      - kuvasz
+    environment:
+      - KUVASZ_URL=http://kuvasz:8080
+      - KUVASZ_API_KEY=replace-with-a-random-api-key-at-least-16-chars
+      - KUVASZ_DOCKER_HOST=local
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+```
+
+KuvaFleet needs to read the Docker socket itself to discover containers, while Kuvasz talks to the daemon through its own configured Docker host. Both need the socket mounted when monitoring containers on the same machine. The Kuvasz API key must match `ADMIN_API_KEY` in Kuvasz's environment (or `admin-auth.api-key` in `kuvasz.yml`) and be at least 16 characters long. If you run Kuvasz LAN-only with `ENABLE_AUTH=false`, Kuvasz ignores the `X-API-KEY` header, so any non-empty placeholder value for `KUVASZ_API_KEY` works.
+
+`KUVASZ_DOCKER_HOST` must name a host defined in Kuvasz's `docker-hosts` section. If the host does not exist in Kuvasz, KuvaFleet exits at startup.
+
+> **Note on YAML-managed monitors:** If you configure monitors in Kuvasz's YAML file, the REST API is read-only and returns HTTP 405. Monitor creation and deletion only works when monitors are managed through the database, UI, or API.
+
+---
+
+## Configuration
+
+### Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `KUVASZ_URL` | `http://kuvasz:8080` | URL of the Kuvasz instance |
+| `KUVASZ_API_KEY` | *(required)* | Kuvasz API key, sent as the `X-API-KEY` header. Set as `ADMIN_API_KEY` in Kuvasz, at least 16 characters |
+| `KUVASZ_DOCKER_HOST` | `local` | Name of the Docker host configured in Kuvasz's `docker-hosts` YAML section. Must exist in Kuvasz or KuvaFleet exits at startup |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker socket KuvaFleet reads to discover containers |
+| `SYNC_INTERVAL` | `30` | Sync frequency in seconds (minimum 5) |
+| `AUTO_DEREGISTER` | `true` | Delete stale monitors when containers are destroyed or ignored |
+| `DEFAULT_GROUP` | `Standalone` | Category for containers without a compose project or `kuvafleet.group` label |
+| `IGNORE_CONTAINERS` | `kuvasz,kuvasz-db,kuvafleet` | Comma-separated names or wildcards (`*-dev,builder-*`). Unset keeps the default; an empty value ignores nothing |
+| `SKIP_BUILDX` | `true` | Ignore Docker Buildx / BuildKit builders |
+| `SKIP_SABLIER` | `true` | Ignore Sablier on-demand sleeping containers (`sablier.enable: "true"`) |
+| `METRICS_HISTORY_ENABLED` | `false` | Sets Kuvasz monitor `metricsHistoryEnabled` (CPU and memory sampling) |
+| `RESTART_ALERT_ENABLED` | `true` | Sets Kuvasz monitor `restartAlertEnabled` |
+
+---
+
+### Deregistration
+
+- **Stopped / crashing containers:** KuvaFleet keeps them monitored so Kuvasz can flag them as **DOWN** and send alerts.
+- **Destroyed containers (`docker rm`):** KuvaFleet automatically deletes their monitors from Kuvasz on the next sync.
+- **Ignored containers:** Adding `kuvafleet.ignore: "true"` purges the monitor from Kuvasz.
+- **Ownership:** KuvaFleet deletes only monitors created by KuvaFleet, which carry `metaValues.managedBy: "kuvafleet"`. Monitors you created by hand in Kuvasz are never deleted, even for containers that are gone, stopped or ignored.
+- **Read-only monitors:** If Kuvasz manages monitors through its YAML configuration file, the REST API is read-only (HTTP 405). KuvaFleet cannot create or delete monitors in that mode.
+
+---
+
+### Optional Container Labels
+
+You don't need any labels to get started. If you want fine-grained control over specific containers, attach any of these:
+
+```yaml
+services:
+  my-app:
+    image: my-app:latest
+    labels:
+      # Ignore this container completely
+      kuvafleet.ignore: "true"
+
+      # Override the display name in Kuvasz
+      kuvafleet.name: "Production API"
+
+      # Override the category in Kuvasz
+      kuvafleet.group: "Backend Services"
+
+      # Override the check interval (seconds, minimum 5)
+      kuvafleet.interval: "120"
+```
+
+Labels are read when a monitor is created, not updated afterwards: changing `kuvafleet.name`, `kuvafleet.group` or `kuvafleet.interval` on a container that already has a monitor is ignored until that monitor is deleted and recreated by the next sync. KuvaFleet does not PATCH existing monitors.
+
+---
+
+## License
+
+[DBAD](LICENSE) (Don't Be a Dick Public License).

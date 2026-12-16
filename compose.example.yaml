@@ -1,0 +1,95 @@
+services:
+  kuvasz-db:
+    image: pgautoupgrade/pgautoupgrade:19-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kuvasz
+      POSTGRES_PASSWORD: ${KUVASZ_DB_PASSWORD:-change-me-db-password}
+      TZ: UTC
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "kuvasz"]
+      interval: 10s
+      start_period: 30s
+    volumes:
+      - kuvasz-db-data:/var/lib/postgresql
+
+  kuvasz:
+    image: kuvaszmonitoring/kuvasz:latest
+    container_name: kuvasz
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      TZ: UTC
+      DATABASE_HOST: kuvasz-db
+      DATABASE_USER: kuvasz
+      DATABASE_PASSWORD: ${KUVASZ_DB_PASSWORD:-change-me-db-password}
+      ADMIN_USER: ${KUVASZ_ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${KUVASZ_ADMIN_PASSWORD:-change-me-admin-password}
+      ADMIN_API_KEY: ${KUVASZ_API_KEY:-change-me-api-key-at-least-16-chars}
+    volumes:
+      # Kuvasz reads its YAML config from /config/kuvasz.yml
+      - ./kuvasz.yml:/config/kuvasz.yml:ro
+      # Kuvasz needs the socket to check the containers of the "local" Docker host
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    # Required if Kuvasz runs non-root: match your host's `getent group docker | cut -d: -f3`
+    # group_add:
+    #   - "988"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://localhost:8080/api/v2/health || exit 1"]
+      interval: 60s
+      start_period: 30s
+    depends_on:
+      kuvasz-db:
+        condition: service_healthy
+
+  kuvafleet:
+    image: ghcr.io/otterboops/kuvafleet:latest
+    container_name: kuvafleet
+    restart: unless-stopped
+    depends_on:
+      - kuvasz
+    environment:
+      # Connection to Kuvasz
+      - KUVASZ_URL=${KUVASZ_URL:-http://kuvasz:8080}
+      - KUVASZ_API_KEY=${KUVASZ_API_KEY:-change-me-api-key-at-least-16-chars}
+
+      # Name of the Docker host defined in Kuvasz's docker-hosts config (default: local)
+      - KUVASZ_DOCKER_HOST=${KUVASZ_DOCKER_HOST:-local}
+
+      # Optional: sync interval in seconds (default: 30, minimum: 5)
+      - SYNC_INTERVAL=${SYNC_INTERVAL:-30}
+
+      # Optional: comma-separated ignore list (names or wildcards, default: kuvasz,kuvasz-db,kuvafleet)
+      - IGNORE_CONTAINERS=kuvasz,kuvasz-db,kuvafleet,*-dev,builder-*
+
+      # Optional: automatically remove stale monitors when containers are destroyed or ignored (default: true)
+      # - AUTO_DEREGISTER=true
+
+      # Optional: ignore Docker buildx / buildkit builders (default: true)
+      # - SKIP_BUILDX=true
+
+      # Optional: ignore Sablier on-demand sleeping containers (default: true)
+      # - SKIP_SABLIER=true
+
+      # Optional: sample CPU and memory usage in Kuvasz (default: false)
+      # - METRICS_HISTORY_ENABLED=false
+
+      # Optional: send restart alerts from Kuvasz (default: true)
+      # - RESTART_ALERT_ENABLED=true
+
+      # Optional: category for containers without a compose project or kuvafleet.group label (default: Standalone)
+      # - DEFAULT_GROUP=Standalone
+
+      # Optional: Docker socket path inside this container (default: /var/run/docker.sock)
+      # - DOCKER_SOCKET=/var/run/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  kuvasz-db-data:
