@@ -26,7 +26,7 @@ export const parseIntervalSec = (raw: string | undefined): number => {
   const trimmed = raw?.trim();
   if (!trimmed) return DEFAULT_SYNC_INTERVAL_SEC;
 
-  const sec = parseInt(trimmed, 10);
+  const sec = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
   if (!Number.isFinite(sec) || sec <= 0) {
     console.warn(`[kuvafleet] Ignoring SYNC_INTERVAL="${raw}"; using ${DEFAULT_SYNC_INTERVAL_SEC} seconds.`);
     return DEFAULT_SYNC_INTERVAL_SEC;
