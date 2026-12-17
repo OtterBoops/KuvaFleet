@@ -86,7 +86,7 @@ KuvaFleet needs to read the Docker socket itself to discover containers, while K
 | `DEFAULT_GROUP` | `Standalone` | Category for containers without a compose project or `kuvafleet.group` label |
 | `IGNORE_CONTAINERS` | `kuvasz,kuvasz-db,kuvafleet` | Comma-separated names or wildcards (`*-dev,builder-*`). Unset keeps the default; an empty value ignores nothing |
 | `SKIP_BUILDX` | `true` | Ignore Docker Buildx / BuildKit builders |
-| `SKIP_SABLIER` | `true` | Ignore Sablier on-demand sleeping containers (`sablier.enable: "true"`) |
+| `SKIP_SABLIER` | `true` | Ignore Sablier on-demand sleeping containers (`sablier.enable: "true"`); set `kuvafleet.ignore: "false"` on a container to monitor it anyway |
 | `METRICS_HISTORY_ENABLED` | `false` | Sets Kuvasz monitor `metricsHistoryEnabled` (CPU and memory sampling) |
 | `RESTART_ALERT_ENABLED` | `true` | Sets Kuvasz monitor `restartAlertEnabled` |
 
