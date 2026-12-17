@@ -90,6 +90,8 @@ KuvaFleet needs to read the Docker socket itself to discover containers, while K
 | `METRICS_HISTORY_ENABLED` | `false` | Sets Kuvasz monitor `metricsHistoryEnabled` (CPU and memory sampling) |
 | `RESTART_ALERT_ENABLED` | `true` | Sets Kuvasz monitor `restartAlertEnabled` |
 
+Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`) accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`. Any other value logs a warning and falls back to the default. A `SYNC_INTERVAL` that is not a positive integer falls back to `30`, and values below 5 are raised to 5.
+
 ---
 
 ### Deregistration
