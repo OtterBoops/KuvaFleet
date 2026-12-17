@@ -65,12 +65,20 @@ describe("parseIgnoreList", () => {
 
 describe("parseIntervalSec", () => {
   it("returns the raw value when in range", () => {
+    assert.equal(parseIntervalSec("30"), 30);
     assert.equal(parseIntervalSec("45"), 45);
   });
 
   it("falls back to 30 for non-numeric input", () => {
     assert.equal(parseIntervalSec("abc"), 30);
     assert.equal(parseIntervalSec("s30"), 30);
+  });
+
+  it("falls back to 30 for values with units or trailing characters", () => {
+    assert.equal(parseIntervalSec("2m"), 30);
+    assert.equal(parseIntervalSec("10min"), 30);
+    assert.equal(parseIntervalSec("30s"), 30);
+    assert.equal(parseIntervalSec("1.5"), 30);
   });
 
   it("falls back to 30 for empty input", () => {
@@ -93,6 +101,7 @@ describe("parseIntervalSec", () => {
   it("clamps to the 2147483 second ceiling", () => {
     assert.equal(parseIntervalSec("3000000"), 2147483);
     assert.equal(parseIntervalSec("2147483"), 2147483);
+    assert.equal(parseIntervalSec("999999999999999999999999999999"), 2147483);
   });
 
   it("trims surrounding whitespace", () => {

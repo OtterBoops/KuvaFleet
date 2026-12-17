@@ -199,13 +199,17 @@ describe("DockerClient.getContainers", () => {
     );
   });
 
-  it("accepts intervals of 5 seconds or more and drops smaller or non-numeric values", async (t) => {
+  it("accepts intervals of 5 seconds or more and drops smaller or invalid values", async (t) => {
     const stub = await startDockerStub([
       { Id: "a", Names: ["/a"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "5" } },
       { Id: "b", Names: ["/b"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "60" } },
-      { Id: "c", Names: ["/c"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "4" } },
-      { Id: "d", Names: ["/d"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "abc" } },
-      { Id: "e", Names: ["/e"], Image: "nginx:latest", Labels: {} },
+      { Id: "c", Names: ["/c"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "30" } },
+      { Id: "d", Names: ["/d"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "4" } },
+      { Id: "e", Names: ["/e"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "abc" } },
+      { Id: "f", Names: ["/f"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "2m" } },
+      { Id: "g", Names: ["/g"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "10min" } },
+      { Id: "h", Names: ["/h"], Image: "nginx:latest", Labels: {} },
+      { Id: "i", Names: ["/i"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "9".repeat(400) } },
     ]);
     t.after(stub.close);
 
@@ -213,7 +217,7 @@ describe("DockerClient.getContainers", () => {
 
     assert.deepEqual(
       containers.map((c) => c.interval),
-      [5, 60, undefined, undefined, undefined],
+      [5, 60, 30, undefined, undefined, undefined, undefined, undefined, undefined],
     );
   });
 

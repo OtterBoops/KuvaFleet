@@ -52,15 +52,15 @@ export class DockerClient {
               const matchesPattern = config.ignorePatterns.some((p) => p.test(name));
               const isBuildx = isBuildxContainer(name, item.Image);
 
-              const rawInterval = labels["kuvafleet.interval"];
-              const parsedInterval = rawInterval ? parseInt(rawInterval, 10) : NaN;
+              const rawInterval = labels["kuvafleet.interval"]?.trim();
+              const parsedInterval = rawInterval && /^\d+$/.test(rawInterval) ? Number(rawInterval) : NaN;
 
               containers.push({
                 name,
                 ignored: explicitIgnore || (config.skipSablier && isSablier) || matchesPattern || (config.skipBuildx && isBuildx),
                 groupName: labels["kuvafleet.group"] || labels["com.docker.compose.project"] || config.defaultGroup,
                 customName: labels["kuvafleet.name"],
-                interval: !isNaN(parsedInterval) && parsedInterval >= MIN_LABEL_INTERVAL_SEC ? parsedInterval : undefined,
+                interval: Number.isFinite(parsedInterval) && parsedInterval >= MIN_LABEL_INTERVAL_SEC ? parsedInterval : undefined,
               });
             }
 
