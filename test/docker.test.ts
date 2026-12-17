@@ -39,6 +39,28 @@ const startDockerStub = async (
   return { client: new DockerClient(pipe), requestUrls, close };
 };
 
+const startChunkedDockerStub = async (
+  chunks: Buffer[],
+): Promise<{ client: DockerClient; requestUrls: string[]; close: () => Promise<void> }> => {
+  const pipe = `\\\\.\\pipe\\kuvafleet-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const requestUrls: string[] = [];
+  const server = http.createServer(async (req, res) => {
+    requestUrls.push(req.url || "");
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+    for (const chunk of chunks) {
+      res.write(chunk);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    res.end();
+  });
+  await new Promise<void>((resolve) => server.listen(pipe, resolve));
+  const close = async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+  return { client: new DockerClient(pipe), requestUrls, close };
+};
+
 describe("imageRepositoryName", () => {
   it("strips registry, tag and digest", () => {
     assert.equal(imageRepositoryName("nginx:latest"), "nginx");
@@ -71,6 +93,25 @@ describe("DockerClient.getContainers", () => {
     assert.deepEqual(stub.requestUrls, ["/containers/json?all=1"]);
     assert.equal(containers.length, 1);
     assert.equal(containers[0].name, "api");
+  });
+
+  it("decodes a multi-byte UTF-8 character split across response chunks", async (t) => {
+    const name = "café-監視-🐳";
+    const payload = Buffer.from(
+      JSON.stringify([{ Id: "a", Names: [`/${name}`], Image: "nginx:latest", Labels: { "kuvafleet.name": name } }]),
+      "utf8",
+    );
+    const marker = Buffer.from("🐳", "utf8");
+    const splitAt = payload.indexOf(marker) + 2;
+    assert.ok(splitAt > 2);
+    const stub = await startChunkedDockerStub([payload.subarray(0, splitAt), payload.subarray(splitAt)]);
+    t.after(stub.close);
+
+    const containers = await stub.client.getContainers(baseConfig());
+
+    assert.equal(containers.length, 1);
+    assert.equal(containers[0].name, name);
+    assert.equal(containers[0].customName, name);
   });
 
   it("skips entries without a usable name", async (t) => {

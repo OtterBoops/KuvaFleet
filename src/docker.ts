@@ -27,6 +27,7 @@ export class DockerClient {
     return new Promise((resolve, reject) => {
       const req = http.request({ socketPath: this.socketPath, path: "/containers/json?all=1", method: "GET", timeout: 10000 }, (res) => {
         let body = "";
+        res.setEncoding("utf8");
         res.on("data", (chunk) => (body += chunk));
         res.on("error", reject);
         res.on("aborted", () => reject(new Error("Docker response aborted")));
