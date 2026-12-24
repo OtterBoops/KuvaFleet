@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
-import { buildMonitorPayload, KuvaszClient } from "../src/kuvasz.js";
+import { buildMonitorPayload, KuvaszApiError, KuvaszClient } from "../src/kuvasz.js";
 import { FleetConfig } from "../src/types.js";
 
 interface RecordedRequest {
@@ -129,6 +129,25 @@ describe("KuvaszClient.verifyDockerHost", () => {
 
     assert.equal(stub.requests[0].url, "/api/v2/docker-hosts");
   });
+
+  it("rejects with a clear error when docker-hosts returns a non-array payload", async (t) => {
+    const stub = await startStub((_req, res) => json(res, 200, { hosts: [] }));
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url));
+    await assert.rejects(() => client.verifyDockerHost(), /non-array docker-hosts response/);
+  });
+
+  it("rejects with a descriptive error when a 200 response is non-JSON HTML", async (t) => {
+    const stub = await startStub((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<html><body>Login required</body></html>");
+    });
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url));
+    await assert.rejects(() => client.verifyDockerHost(), /non-JSON response \(HTTP 200\): <html>/);
+  });
 });
 
 describe("KuvaszClient.getMonitors", () => {
@@ -206,6 +225,19 @@ describe("KuvaszClient.addMonitor", () => {
 
     assert.equal(id, null);
   });
+
+  it("rethrows KuvaszApiError on fatal auth or read-only statuses", async (t) => {
+    for (const status of [401, 403, 405]) {
+      const stub = await startStub((_req, res) => json(res, status, { message: "denied" }));
+      t.after(stub.close);
+
+      const client = new KuvaszClient(baseConfig(stub.url));
+      await assert.rejects(
+        () => client.addMonitor({ name: "app", ignored: false, groupName: "Standalone" }),
+        (err) => err instanceof KuvaszApiError && err.status === status,
+      );
+    }
+  });
 });
 
 describe("KuvaszClient.deleteMonitor", () => {
@@ -234,5 +266,16 @@ describe("KuvaszClient.deleteMonitor", () => {
     const ok = await client.deleteMonitor(7, "old-app");
 
     assert.equal(ok, false);
+  });
+
+  it("rethrows KuvaszApiError on fatal auth or read-only statuses", async (t) => {
+    const stub = await startStub((_req, res) => json(res, 405, { message: "read-only" }));
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url));
+    await assert.rejects(
+      () => client.deleteMonitor(7, "old-app"),
+      (err) => err instanceof KuvaszApiError && err.status === 405,
+    );
   });
 });

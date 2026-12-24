@@ -28,6 +28,19 @@ export const buildMonitorPayload = (input: MonitorPayloadInput) => ({
   metaValues: { managedBy: MANAGED_BY_VALUE },
 });
 
+export class KuvaszApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly body: string,
+  ) {
+    super(`Kuvasz API HTTP ${status}: ${body}`);
+    this.name = "KuvaszApiError";
+  }
+}
+
+export const isFatalKuvaszError = (err: unknown): boolean =>
+  err instanceof KuvaszApiError && (err.status === 401 || err.status === 403 || err.status === 405);
+
 export class KuvaszClient {
   constructor(private config: FleetConfig) {}
 
@@ -43,18 +56,25 @@ export class KuvaszClient {
     });
     const bodyText = await res.text();
     if (!res.ok) {
-      throw new Error(`Kuvasz API HTTP ${res.status}: ${bodyText}`);
+      throw new KuvaszApiError(res.status, bodyText);
     }
     if (res.status === 204 || !bodyText) return null;
-    return JSON.parse(bodyText) as T;
+    try {
+      return JSON.parse(bodyText) as T;
+    } catch {
+      const preview = bodyText.slice(0, 120).replace(/\s+/g, " ").trim();
+      throw new Error(`Kuvasz API returned non-JSON response (HTTP ${res.status}): ${preview}`);
+    }
   }
 
   public async verifyDockerHost(): Promise<void> {
     const body = await this.request<KuvaszDockerHost[]>("/api/v2/docker-hosts");
-    const hosts = Array.isArray(body) ? body : [];
+    if (!Array.isArray(body)) {
+      throw new Error("Kuvasz API returned a non-array docker-hosts response");
+    }
     const name = this.config.kuvaszDockerHost;
-    if (!hosts.some((host) => host.name === name)) {
-      const names = hosts.map((host) => host.name);
+    if (!body.some((host) => host.name === name)) {
+      const names = body.map((host) => host.name);
       throw new Error(
         `Kuvasz Docker host '${name}' is not configured (found: ${names.join(", ") || "none"}). Add it to the docker-hosts section of the Kuvasz configuration.`,
       );
@@ -94,6 +114,7 @@ export class KuvaszClient {
       console.log(`[kuvafleet] + Added monitor for '${container.name}' (id: ${id})`);
       return id;
     } catch (err) {
+      if (isFatalKuvaszError(err)) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`[kuvafleet] ! Failed to add '${container.name}': ${msg}`);
       return null;
@@ -106,6 +127,7 @@ export class KuvaszClient {
       console.log(`[kuvafleet] - Deleted stale monitor '${container}' (id: ${monitorId})`);
       return true;
     } catch (err) {
+      if (isFatalKuvaszError(err)) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`[kuvafleet] ! Failed to delete '${container}' (id: ${monitorId}): ${msg}`);
       return false;

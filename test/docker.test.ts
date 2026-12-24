@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { DockerClient, imageRepositoryName, isBuildxContainer } from "../src/docker.js";
 import { FleetConfig } from "../src/types.js";
@@ -20,29 +23,41 @@ const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
   ...overrides,
 });
 
+const makeTestSocketPath = (): string => {
+  const id = `kuvafleet-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return process.platform === "win32" ? `\\\\.\\pipe\\${id}` : path.join(os.tmpdir(), `${id}.sock`);
+};
+
+const cleanupSocketPath = async (socketPath: string): Promise<void> => {
+  if (process.platform !== "win32") {
+    await fs.rm(socketPath, { force: true });
+  }
+};
+
 const startDockerStub = async (
   body: unknown,
   statusCode = 200,
 ): Promise<{ client: DockerClient; requestUrls: string[]; close: () => Promise<void> }> => {
-  const pipe = `\\\\.\\pipe\\kuvafleet-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const socketPath = makeTestSocketPath();
   const requestUrls: string[] = [];
   const server = http.createServer((req, res) => {
     requestUrls.push(req.url || "");
     res.writeHead(statusCode, { "content-type": "application/json" });
     res.end(typeof body === "string" ? body : JSON.stringify(body));
   });
-  await new Promise<void>((resolve) => server.listen(pipe, resolve));
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
   const close = async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await cleanupSocketPath(socketPath);
   };
-  return { client: new DockerClient(pipe), requestUrls, close };
+  return { client: new DockerClient(socketPath), requestUrls, close };
 };
 
 const startChunkedDockerStub = async (
   chunks: Buffer[],
 ): Promise<{ client: DockerClient; requestUrls: string[]; close: () => Promise<void> }> => {
-  const pipe = `\\\\.\\pipe\\kuvafleet-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const socketPath = makeTestSocketPath();
   const requestUrls: string[] = [];
   const server = http.createServer(async (req, res) => {
     requestUrls.push(req.url || "");
@@ -53,12 +68,13 @@ const startChunkedDockerStub = async (
     }
     res.end();
   });
-  await new Promise<void>((resolve) => server.listen(pipe, resolve));
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
   const close = async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await cleanupSocketPath(socketPath);
   };
-  return { client: new DockerClient(pipe), requestUrls, close };
+  return { client: new DockerClient(socketPath), requestUrls, close };
 };
 
 describe("imageRepositoryName", () => {
@@ -118,6 +134,7 @@ describe("DockerClient.getContainers", () => {
     const stub = await startDockerStub([
       { Id: "a", Names: [], Image: "nginx:latest", Labels: {} },
       { Id: "b", Names: ["/"], Image: "nginx:latest", Labels: {} },
+      { Id: "missing-names", Image: "nginx:latest", Labels: {} },
       { Id: "c", Names: ["/keep"], Image: "nginx:latest" },
     ]);
     t.after(stub.close);
@@ -240,15 +257,53 @@ describe("DockerClient.getContainers", () => {
     );
   });
 
-  it("accepts intervals of 5 seconds or more and drops smaller or invalid values", async (t) => {
+  it("trims labels and parses boolean labels case-insensitively", async (t) => {
+    const stub = await startDockerStub([
+      {
+        Id: "a",
+        Names: ["/a"],
+        Image: "nginx:latest",
+        Labels: {
+          "kuvafleet.ignore": "  TRUE ",
+          "kuvafleet.group": "  Backend  ",
+          "kuvafleet.name": "  API Server  ",
+        },
+      },
+      {
+        Id: "b",
+        Names: ["/b"],
+        Image: "nginx:latest",
+        Labels: {
+          "sablier.enable": " True ",
+          "kuvafleet.ignore": " False ",
+          "kuvafleet.group": "   ",
+          "com.docker.compose.project": "  media  ",
+          "kuvafleet.name": "   ",
+        },
+      },
+    ]);
+    t.after(stub.close);
+
+    const containers = await stub.client.getContainers(baseConfig({ skipSablier: true }));
+
+    assert.deepEqual(
+      containers.map((c) => ({ ignored: c.ignored, groupName: c.groupName, customName: c.customName })),
+      [
+        { ignored: true, groupName: "Backend", customName: "API Server" },
+        { ignored: false, groupName: "media", customName: undefined },
+      ],
+    );
+  });
+
+  it("accepts intervals of 5 seconds or more, caps at 2147483, and drops smaller or invalid values", async (t) => {
     const stub = await startDockerStub([
       { Id: "a", Names: ["/a"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "5" } },
       { Id: "b", Names: ["/b"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "60" } },
-      { Id: "c", Names: ["/c"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "30" } },
-      { Id: "d", Names: ["/d"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "4" } },
-      { Id: "e", Names: ["/e"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "abc" } },
-      { Id: "f", Names: ["/f"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "2m" } },
-      { Id: "g", Names: ["/g"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "10min" } },
+      { Id: "c", Names: ["/c"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "2147483" } },
+      { Id: "d", Names: ["/d"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "3000000" } },
+      { Id: "e", Names: ["/e"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "4" } },
+      { Id: "f", Names: ["/f"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "abc" } },
+      { Id: "g", Names: ["/g"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "2m" } },
       { Id: "h", Names: ["/h"], Image: "nginx:latest", Labels: {} },
       { Id: "i", Names: ["/i"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "9".repeat(400) } },
     ]);
@@ -258,8 +313,18 @@ describe("DockerClient.getContainers", () => {
 
     assert.deepEqual(
       containers.map((c) => c.interval),
-      [5, 60, 30, undefined, undefined, undefined, undefined, undefined, undefined],
+      [5, 60, 2147483, 2147483, undefined, undefined, undefined, undefined, undefined],
     );
+  });
+
+  it("rejects on malformed or non-array JSON responses", async (t) => {
+    const malformed = await startDockerStub("{not-json");
+    t.after(malformed.close);
+    await assert.rejects(() => malformed.client.getContainers(baseConfig()), SyntaxError);
+
+    const nonArray = await startDockerStub({ message: "unexpected object" });
+    t.after(nonArray.close);
+    await assert.rejects(() => nonArray.client.getContainers(baseConfig()), /non-array containers response/);
   });
 
   it("rejects when the daemon returns an error status", async (t) => {

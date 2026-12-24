@@ -31,21 +31,21 @@ describe("planMonitorSync", () => {
     const plan = planMonitorSync([managed(4, "old-app")], new Set(["new-app"]), LOCAL_HOST);
 
     assert.deepEqual(plan.stale, [{ id: 4, container: "old-app" }]);
-    assert.equal(plan.byContainer.size, 0);
+    assert.equal(plan.monitored.size, 0);
   });
 
   it("leaves a hand-made monitor for a missing or ignored container alone", () => {
     const plan = planMonitorSync([dockerMonitor(5, "my-own")], new Set<string>(), LOCAL_HOST);
 
     assert.deepEqual(plan.stale, []);
-    assert.equal(plan.byContainer.size, 0);
+    assert.equal(plan.monitored.size, 0);
   });
 
   it("reserves a hand-made monitor for an active container by name", () => {
     const plan = planMonitorSync([dockerMonitor(6, "app")], new Set(["app"]), LOCAL_HOST);
 
     assert.deepEqual(plan.stale, []);
-    assert.equal(plan.byContainer.get("app"), 6);
+    assert.equal(plan.monitored.has("app"), true);
   });
 
   it("deletes a managed monitor for a container hidden by an ignore rule", () => {
@@ -56,17 +56,10 @@ describe("planMonitorSync", () => {
 
   it("ignores monitors owned by another Docker host", () => {
     const monitors = [managed(8, "app", { dockerHost: REMOTE_HOST }), dockerMonitor(9, "other", { dockerHost: REMOTE_HOST })];
-    const plan = planMonitorSync(monitors, new Set<string>(), LOCAL_HOST);
+    const plan = planMonitorSync(monitors, new Set(["app"]), LOCAL_HOST);
 
     assert.deepEqual(plan.stale, []);
-    assert.equal(plan.byContainer.size, 0);
-  });
-
-  it("matches the configured Docker host name only", () => {
-    const plan = planMonitorSync([managed(8, "app")], new Set(["app"]), "other-host");
-
-    assert.deepEqual(plan.stale, []);
-    assert.equal(plan.byContainer.size, 0);
+    assert.equal(plan.monitored.size, 0);
   });
 
   it("skips monitors without a container", () => {
@@ -74,6 +67,6 @@ describe("planMonitorSync", () => {
 
     const plan = planMonitorSync(monitors, new Set<string>(), LOCAL_HOST);
     assert.deepEqual(plan.stale, []);
-    assert.equal(plan.byContainer.size, 0);
+    assert.equal(plan.monitored.size, 0);
   });
 });

@@ -8,7 +8,7 @@ Adding monitor entries to Kuvasz for every single service across dozens of compo
 
 ## What it does
 
-- **Zero-touch discovery:** Watches `/var/run/docker.sock` and creates native Kuvasz Docker monitors via `POST /api/v2/docker-monitors`.
+- **Zero-touch discovery:** Polls the Docker socket (`/containers/json?all=1`) on `SYNC_INTERVAL` and creates native Kuvasz Docker monitors via `POST /api/v2/docker-monitors`.
 - **Category grouping:** Sets each monitor's `category` from the Compose project (`com.docker.compose.project`), the `kuvafleet.group` label, or `DEFAULT_GROUP`.
 - **Opt-out filtering:** Exclude temp or internal containers with wildcard environment variables or a single label.
 - **Lightweight:** Single small container, zero runtime dependencies, uses Node's built-in `fetch`.
@@ -90,7 +90,7 @@ KuvaFleet needs to read the Docker socket itself to discover containers, while K
 | `METRICS_HISTORY_ENABLED` | `false` | Sets Kuvasz monitor `metricsHistoryEnabled` (CPU and memory sampling) |
 | `RESTART_ALERT_ENABLED` | `true` | Sets Kuvasz monitor `restartAlertEnabled` |
 
-Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`) accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, case-insensitively. Blank values silently use the default; any other non-empty value logs a warning and falls back to the default. `SYNC_INTERVAL` must be a whole number of seconds: values that are not entirely digits (for example `2m` or `10min`) log a warning and fall back to `30`, values below 5 are raised to 5, and values above 2147483 are lowered to 2147483. The `kuvafleet.interval` label takes a whole number of seconds and is ignored when it is below 5 or not entirely digits.
+Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`) accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, case-insensitively. Blank values silently use the default; any other non-empty value logs a warning and falls back to the default. `SYNC_INTERVAL` must be a whole number of seconds: values that are not entirely digits (for example `2m` or `10min`) log a warning and fall back to `30`, values below 5 are raised to 5, and values above 2147483 are lowered to 2147483. The `kuvafleet.interval` label takes a whole number of seconds, is capped at 2147483, and is ignored when it is below 5 or not entirely digits.
 
 ---
 
@@ -115,6 +115,9 @@ services:
     labels:
       # Ignore this container completely
       kuvafleet.ignore: "true"
+
+      # Force-monitor a container (for example, overriding SKIP_SABLIER=true)
+      kuvafleet.ignore: "false"
 
       # Override the display name in Kuvasz
       kuvafleet.name: "Production API"

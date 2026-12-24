@@ -1,7 +1,9 @@
 import { loadConfig } from "./config.js";
 import { DockerClient } from "./docker.js";
-import { planMonitorSync } from "./fleet.js";
 import { KuvaszClient } from "./kuvasz.js";
+import { createSyncFleet, verifyDockerHostWithRetry } from "./sync.js";
+
+const SHUTDOWN_GRACE_MS = 5000;
 
 const main = async () => {
   console.log(
@@ -12,47 +14,31 @@ const main = async () => {
   const docker = new DockerClient(config.dockerSocket);
   const kuvasz = new KuvaszClient(config);
 
-  await kuvasz.verifyDockerHost();
+  await verifyDockerHostWithRetry(() => kuvasz.verifyDockerHost());
 
-  let isSyncing = false;
-
-  const syncFleet = async () => {
-    if (isSyncing) return;
-    isSyncing = true;
-
-    try {
-      const containers = await docker.getContainers(config);
-      const activeContainers = containers.filter((c) => !c.ignored);
-      const activeNames = new Set(activeContainers.map((c) => c.name));
-
-      const existingMonitors = await kuvasz.getMonitors();
-      const plan = planMonitorSync(existingMonitors, activeNames, config.kuvaszDockerHost);
-
-      if (config.autoDeregister) {
-        for (const stale of plan.stale) {
-          await kuvasz.deleteMonitor(stale.id, stale.container);
-        }
-      }
-
-      for (const c of activeContainers) {
-        if (plan.byContainer.has(c.name)) continue;
-        const monId = await kuvasz.addMonitor(c);
-        if (monId) plan.byContainer.set(c.name, monId);
-      }
-    } catch (err: unknown) {
-      console.error(`[kuvafleet] Sync error: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      isSyncing = false;
-    }
-  };
+  const { syncFleet, getInFlight } = createSyncFleet(config, docker, kuvasz);
 
   await syncFleet();
   const timer = setInterval(() => void syncFleet(), config.syncIntervalMs);
 
+  let shuttingDown = false;
   const shutdown = (sig: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`[kuvafleet] Received ${sig}. Exiting...`);
     clearInterval(timer);
-    process.exit(0);
+
+    const pending = getInFlight();
+    if (!pending) {
+      process.exit(0);
+    }
+
+    const graceTimer = setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS);
+    graceTimer.unref();
+    void pending.finally(() => {
+      clearTimeout(graceTimer);
+      process.exit(0);
+    });
   };
 
   process.on("SIGTERM", () => shutdown("SIGTERM"));
@@ -60,6 +46,6 @@ const main = async () => {
 };
 
 main().catch((err) => {
-  console.error("[kuvafleet] Fatal startup error:", err);
+  console.error("[kuvafleet] Fatal startup error:", err instanceof Error ? err.message : err);
   process.exit(1);
 });

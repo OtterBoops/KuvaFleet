@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parseFlag, parseIgnoreList, parseIntervalSec } from "../src/config.js";
+import { loadConfig, parseFlag, parseIgnoreList, parseIntervalSec } from "../src/config.js";
 
 describe("parseIgnoreList", () => {
   it("falls back to the kuvasz,kuvasz-db,kuvafleet defaults when unset", () => {
@@ -133,5 +133,53 @@ describe("parseFlag", () => {
     assert.equal(parseFlag("X", "maybe", true), true);
     assert.equal(parseFlag("X", "maybe", false), false);
     assert.equal(parseFlag("X", "2", true), true);
+  });
+});
+
+describe("loadConfig", () => {
+  it("throws when KUVASZ_API_KEY is missing or blank", () => {
+    assert.throws(() => loadConfig({}), /KUVASZ_API_KEY must be provided/);
+    assert.throws(() => loadConfig({ KUVASZ_API_KEY: "   " }), /KUVASZ_API_KEY must be provided/);
+  });
+
+  it("loads defaults and trims string fields", () => {
+    const config = loadConfig({
+      KUVASZ_API_KEY: "  secret-key-123456  ",
+      KUVASZ_URL: "  http://kuvasz:8080/  ",
+      KUVASZ_DOCKER_HOST: "  homelab  ",
+      DOCKER_SOCKET: "  /custom/docker.sock  ",
+      DEFAULT_GROUP: "  Infra  ",
+    });
+
+    assert.equal(config.kuvaszApiKey, "secret-key-123456");
+    assert.equal(config.kuvaszUrl, "http://kuvasz:8080/");
+    assert.equal(config.kuvaszDockerHost, "homelab");
+    assert.equal(config.dockerSocket, "/custom/docker.sock");
+    assert.equal(config.defaultGroup, "Infra");
+    assert.equal(config.syncIntervalMs, 30_000);
+    assert.equal(config.autoDeregister, true);
+    assert.equal(config.skipBuildx, true);
+    assert.equal(config.skipSablier, true);
+    assert.equal(config.metricsHistoryEnabled, false);
+    assert.equal(config.restartAlertEnabled, true);
+  });
+
+  it("falls back to defaults when trimmed optional strings are blank", () => {
+    const config = loadConfig({
+      KUVASZ_API_KEY: "secret-key-123456",
+      DOCKER_SOCKET: "   ",
+      DEFAULT_GROUP: "   ",
+      SYNC_INTERVAL: "15",
+      AUTO_DEREGISTER: "false",
+      METRICS_HISTORY_ENABLED: "yes",
+      RESTART_ALERT_ENABLED: "0",
+    });
+
+    assert.equal(config.dockerSocket, "/var/run/docker.sock");
+    assert.equal(config.defaultGroup, "Standalone");
+    assert.equal(config.syncIntervalMs, 15_000);
+    assert.equal(config.autoDeregister, false);
+    assert.equal(config.metricsHistoryEnabled, true);
+    assert.equal(config.restartAlertEnabled, false);
   });
 });

@@ -51,27 +51,26 @@ export const parseFlag = (name: string, raw: string | undefined, fallback: boole
   return fallback;
 };
 
-export const loadConfig = (): FleetConfig => {
-  const kuvaszUrl = process.env.KUVASZ_URL?.trim() || "http://kuvasz:8080";
-  const kuvaszApiKey = process.env.KUVASZ_API_KEY?.trim();
+export const loadConfig = (env: NodeJS.ProcessEnv = process.env): FleetConfig => {
+  const kuvaszUrl = env.KUVASZ_URL?.trim() || "http://kuvasz:8080";
+  const kuvaszApiKey = env.KUVASZ_API_KEY?.trim();
 
   if (!kuvaszApiKey) {
-    console.error("[kuvafleet] Missing required env: KUVASZ_API_KEY must be provided.");
-    process.exit(1);
+    throw new Error("Missing required env: KUVASZ_API_KEY must be provided.");
   }
 
   return {
     kuvaszUrl,
     kuvaszApiKey,
-    kuvaszDockerHost: process.env.KUVASZ_DOCKER_HOST?.trim() || "local",
-    dockerSocket: process.env.DOCKER_SOCKET || "/var/run/docker.sock",
-    syncIntervalMs: parseIntervalSec(process.env.SYNC_INTERVAL) * 1000,
-    autoDeregister: parseFlag("AUTO_DEREGISTER", process.env.AUTO_DEREGISTER, true),
-    defaultGroup: process.env.DEFAULT_GROUP || "Standalone",
-    ignorePatterns: parseIgnoreList(process.env.IGNORE_CONTAINERS),
-    skipBuildx: parseFlag("SKIP_BUILDX", process.env.SKIP_BUILDX, true),
-    skipSablier: parseFlag("SKIP_SABLIER", process.env.SKIP_SABLIER, true),
-    metricsHistoryEnabled: parseFlag("METRICS_HISTORY_ENABLED", process.env.METRICS_HISTORY_ENABLED, false),
-    restartAlertEnabled: parseFlag("RESTART_ALERT_ENABLED", process.env.RESTART_ALERT_ENABLED, true),
+    kuvaszDockerHost: env.KUVASZ_DOCKER_HOST?.trim() || "local",
+    dockerSocket: env.DOCKER_SOCKET?.trim() || "/var/run/docker.sock",
+    syncIntervalMs: parseIntervalSec(env.SYNC_INTERVAL) * 1000,
+    autoDeregister: parseFlag("AUTO_DEREGISTER", env.AUTO_DEREGISTER, true),
+    defaultGroup: env.DEFAULT_GROUP?.trim() || "Standalone",
+    ignorePatterns: parseIgnoreList(env.IGNORE_CONTAINERS),
+    skipBuildx: parseFlag("SKIP_BUILDX", env.SKIP_BUILDX, true),
+    skipSablier: parseFlag("SKIP_SABLIER", env.SKIP_SABLIER, true),
+    metricsHistoryEnabled: parseFlag("METRICS_HISTORY_ENABLED", env.METRICS_HISTORY_ENABLED, false),
+    restartAlertEnabled: parseFlag("RESTART_ALERT_ENABLED", env.RESTART_ALERT_ENABLED, true),
   };
 };

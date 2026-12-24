@@ -48,7 +48,8 @@ services:
     container_name: kuvafleet
     restart: unless-stopped
     depends_on:
-      - kuvasz
+      kuvasz:
+        condition: service_healthy
     environment:
       # Connection to Kuvasz
       - KUVASZ_URL=${KUVASZ_URL:-http://kuvasz:8080}

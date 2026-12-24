@@ -10,12 +10,12 @@ export interface StaleMonitor {
 }
 
 export interface SyncPlan {
-  byContainer: Map<string, number>;
+  monitored: Set<string>;
   stale: StaleMonitor[];
 }
 
 export const planMonitorSync = (monitors: KuvaszDockerMonitor[], activeNames: Set<string>, dockerHost: string): SyncPlan => {
-  const byContainer = new Map<string, number>();
+  const monitored = new Set<string>();
   const stale: StaleMonitor[] = [];
 
   for (const monitor of monitors) {
@@ -29,8 +29,8 @@ export const planMonitorSync = (monitors: KuvaszDockerMonitor[], activeNames: Se
       continue;
     }
 
-    byContainer.set(container, monitor.id);
+    monitored.add(container);
   }
 
-  return { byContainer, stale };
+  return { monitored, stale };
 };

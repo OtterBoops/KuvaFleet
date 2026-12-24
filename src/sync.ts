@@ -1,0 +1,95 @@
+import { planMonitorSync } from "./fleet.js";
+import { isFatalKuvaszError } from "./kuvasz.js";
+import { ContainerInfo, FleetConfig, KuvaszDockerMonitor } from "./types.js";
+
+const DEFAULT_VERIFY_MAX_ATTEMPTS = 5;
+const DEFAULT_VERIFY_INITIAL_DELAY_MS = 1000;
+
+export interface DockerSource {
+  getContainers(config: FleetConfig): Promise<ContainerInfo[]>;
+}
+
+export interface KuvaszTarget {
+  verifyDockerHost(): Promise<void>;
+  getMonitors(): Promise<KuvaszDockerMonitor[]>;
+  addMonitor(container: ContainerInfo): Promise<number | null>;
+  deleteMonitor(monitorId: number, container: string): Promise<boolean>;
+}
+
+export interface VerifyRetryOptions {
+  maxAttempts?: number;
+  initialDelayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isNonRetryableVerifyError = (err: unknown): boolean =>
+  isFatalKuvaszError(err) || (err instanceof Error && err.message.includes("is not configured"));
+
+export const verifyDockerHostWithRetry = async (verify: () => Promise<void>, options: VerifyRetryOptions = {}): Promise<void> => {
+  const maxAttempts = options.maxAttempts ?? DEFAULT_VERIFY_MAX_ATTEMPTS;
+  const initialDelayMs = options.initialDelayMs ?? DEFAULT_VERIFY_INITIAL_DELAY_MS;
+  const sleep = options.sleep ?? defaultSleep;
+
+  let delayMs = initialDelayMs;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await verify();
+      return;
+    } catch (err) {
+      if (isNonRetryableVerifyError(err) || attempt >= maxAttempts) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[kuvafleet] Kuvasz startup check failed (attempt ${attempt}/${maxAttempts}): ${msg}. Retrying in ${delayMs}ms...`);
+      await sleep(delayMs);
+      delayMs *= 2;
+    }
+  }
+};
+
+export const createSyncFleet = (config: FleetConfig, docker: DockerSource, kuvasz: KuvaszTarget) => {
+  let inFlight: Promise<void> | null = null;
+
+  const syncFleet = (): Promise<void> => {
+    if (inFlight) return Promise.resolve();
+
+    const run = (async () => {
+      try {
+        const containers = await docker.getContainers(config);
+        const activeContainers = containers.filter((c) => !c.ignored);
+        const activeNames = new Set(activeContainers.map((c) => c.name));
+
+        const existingMonitors = await kuvasz.getMonitors();
+        const plan = planMonitorSync(existingMonitors, activeNames, config.kuvaszDockerHost);
+
+        if (config.autoDeregister) {
+          for (const stale of plan.stale) {
+            await kuvasz.deleteMonitor(stale.id, stale.container);
+          }
+        }
+
+        for (const c of activeContainers) {
+          if (plan.monitored.has(c.name)) continue;
+          const monId = await kuvasz.addMonitor(c);
+          if (monId !== null) plan.monitored.add(c.name);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isFatalKuvaszError(err)) {
+          console.error(`[kuvafleet] Sync aborted: ${msg}`);
+        } else {
+          console.error(`[kuvafleet] Sync error: ${msg}`);
+        }
+      } finally {
+        inFlight = null;
+      }
+    })();
+
+    inFlight = run;
+    return run;
+  };
+
+  return { syncFleet, getInFlight: () => inFlight };
+};
