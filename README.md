@@ -8,7 +8,7 @@ Adding monitor entries to Kuvasz for every single service across dozens of compo
 
 ## What it does
 
-- **Zero-touch discovery:** Polls the Docker socket (`/containers/json?all=1`) on `SYNC_INTERVAL` and creates native Kuvasz Docker monitors via `POST /api/v2/docker-monitors`.
+- **Zero-touch discovery:** Watches the Docker `/events` stream (`start`, `die`, `destroy`) for debounced instant syncs and polls `/containers/json?all=1` on `SYNC_INTERVAL` as a safety net, creating native Kuvasz Docker monitors via `POST /api/v2/docker-monitors`.
 - **Category grouping:** Sets each monitor's `category` from the Compose project (`com.docker.compose.project`), the `kuvafleet.group` label, or `DEFAULT_GROUP`.
 - **Opt-out filtering:** Exclude temp or internal containers with wildcard environment variables or a single label.
 - **Lightweight:** Single small container, zero runtime dependencies, uses Node's built-in `fetch`.
@@ -81,7 +81,9 @@ KuvaFleet needs to read the Docker socket itself to discover containers, while K
 | `KUVASZ_API_KEY` | *(required)* | Kuvasz API key, sent as the `X-API-KEY` header. Set as `ADMIN_API_KEY` in Kuvasz, at least 16 characters |
 | `KUVASZ_DOCKER_HOST` | `local` | Name of the Docker host configured in Kuvasz's `docker-hosts` YAML section. Must exist in Kuvasz or KuvaFleet exits at startup |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker socket KuvaFleet reads to discover containers |
-| `SYNC_INTERVAL` | `30` | Sync frequency in seconds (minimum 5) |
+| `SYNC_INTERVAL` | `30` | Periodic reconcile safety-net frequency in seconds (minimum 5) |
+| `EVENTS_ENABLED` | `true` | Watch Docker `/events` (`start`, `die`, `destroy`) to trigger debounced instant syncs |
+| `EVENT_DEBOUNCE_MS` | `2000` | Trailing debounce window in milliseconds for Docker event bursts (clamped to 100..60000) |
 | `AUTO_DEREGISTER` | `true` | Delete stale monitors when containers are destroyed or ignored |
 | `DEFAULT_GROUP` | `Standalone` | Category for containers without a compose project or `kuvafleet.group` label |
 | `IGNORE_CONTAINERS` | `kuvasz,kuvasz-db,kuvafleet` | Comma-separated names or wildcards (`*-dev,builder-*`). Unset keeps the default; an empty value ignores nothing |
@@ -90,7 +92,7 @@ KuvaFleet needs to read the Docker socket itself to discover containers, while K
 | `METRICS_HISTORY_ENABLED` | `false` | Sets Kuvasz monitor `metricsHistoryEnabled` (CPU and memory sampling) |
 | `RESTART_ALERT_ENABLED` | `true` | Sets Kuvasz monitor `restartAlertEnabled` |
 
-Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`) accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, case-insensitively. Blank values silently use the default; any other non-empty value logs a warning and falls back to the default. `SYNC_INTERVAL` must be a whole number of seconds: values that are not entirely digits (for example `2m` or `10min`) log a warning and fall back to `30`, values below 5 are raised to 5, and values above 2147483 are lowered to 2147483. The `kuvafleet.interval` label takes a whole number of seconds, is capped at 2147483, and is ignored when it is below 5 or not entirely digits.
+Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`, `EVENTS_ENABLED`) accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, case-insensitively. Blank values silently use the default; any other non-empty value logs a warning and falls back to the default. `SYNC_INTERVAL` must be a whole number of seconds: values that are not entirely digits (for example `2m` or `10min`) log a warning and fall back to `30`, values below 5 are raised to 5, and values above 2147483 are lowered to 2147483. `EVENT_DEBOUNCE_MS` must be a whole number of milliseconds: invalid values fall back to `2000`, and out-of-range values are clamped to `100`..`60000`. The `kuvafleet.interval` label takes a whole number of seconds, is capped at 2147483, and is ignored when it is below 5 or not entirely digits.
 
 ---
 

@@ -51,38 +51,53 @@ export const verifyDockerHostWithRetry = async (verify: () => Promise<void>, opt
 
 export const createSyncFleet = (config: FleetConfig, docker: DockerSource, kuvasz: KuvaszTarget) => {
   let inFlight: Promise<void> | null = null;
+  let pendingResync = false;
+  let cancelled = false;
+
+  const executeOnce = async (): Promise<void> => {
+    try {
+      const containers = await docker.getContainers(config);
+      const activeContainers = containers.filter((c) => !c.ignored);
+      const activeNames = new Set(activeContainers.map((c) => c.name));
+
+      const existingMonitors = await kuvasz.getMonitors();
+      const plan = planMonitorSync(existingMonitors, activeNames, config.kuvaszDockerHost);
+
+      if (config.autoDeregister) {
+        for (const stale of plan.stale) {
+          await kuvasz.deleteMonitor(stale.id, stale.container);
+        }
+      }
+
+      for (const c of activeContainers) {
+        if (plan.monitored.has(c.name)) continue;
+        const monId = await kuvasz.addMonitor(c);
+        if (monId !== null) plan.monitored.add(c.name);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (isFatalKuvaszError(err)) {
+        console.error(`[kuvafleet] Sync aborted: ${msg}`);
+      } else {
+        console.error(`[kuvafleet] Sync error: ${msg}`);
+      }
+    }
+  };
 
   const syncFleet = (): Promise<void> => {
-    if (inFlight) return Promise.resolve();
+    if (inFlight) {
+      if (!cancelled) pendingResync = true;
+      return Promise.resolve();
+    }
 
     const run = (async () => {
       try {
-        const containers = await docker.getContainers(config);
-        const activeContainers = containers.filter((c) => !c.ignored);
-        const activeNames = new Set(activeContainers.map((c) => c.name));
-
-        const existingMonitors = await kuvasz.getMonitors();
-        const plan = planMonitorSync(existingMonitors, activeNames, config.kuvaszDockerHost);
-
-        if (config.autoDeregister) {
-          for (const stale of plan.stale) {
-            await kuvasz.deleteMonitor(stale.id, stale.container);
-          }
-        }
-
-        for (const c of activeContainers) {
-          if (plan.monitored.has(c.name)) continue;
-          const monId = await kuvasz.addMonitor(c);
-          if (monId !== null) plan.monitored.add(c.name);
-        }
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (isFatalKuvaszError(err)) {
-          console.error(`[kuvafleet] Sync aborted: ${msg}`);
-        } else {
-          console.error(`[kuvafleet] Sync error: ${msg}`);
-        }
+        do {
+          pendingResync = false;
+          await executeOnce();
+        } while (pendingResync && !cancelled);
       } finally {
+        pendingResync = false;
         inFlight = null;
       }
     })();
@@ -91,5 +106,38 @@ export const createSyncFleet = (config: FleetConfig, docker: DockerSource, kuvas
     return run;
   };
 
-  return { syncFleet, getInFlight: () => inFlight };
+  const cancelPending = () => {
+    cancelled = true;
+    pendingResync = false;
+  };
+
+  return { syncFleet, getInFlight: () => inFlight, cancelPending };
+};
+
+export interface DebouncedSync {
+  trigger(): void;
+  stop(): void;
+}
+
+export const createDebouncedSync = (syncFleet: () => Promise<void>, debounceMs: number): DebouncedSync => {
+  let timer: NodeJS.Timeout | null = null;
+  let stopped = false;
+
+  return {
+    trigger() {
+      if (stopped) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        if (!stopped) void syncFleet();
+      }, debounceMs);
+    },
+    stop() {
+      stopped = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+  };
 };

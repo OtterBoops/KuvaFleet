@@ -36,4 +36,6 @@ export interface FleetConfig {
   skipSablier: boolean;
   metricsHistoryEnabled: boolean;
   restartAlertEnabled: boolean;
+  eventsEnabled: boolean;
+  eventDebounceMs: number;
 }

@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { DockerClient, imageRepositoryName, isBuildxContainer } from "../src/docker.js";
+import { DockerClient, DockerContainerEvent, imageRepositoryName, isBuildxContainer } from "../src/docker.js";
 import { FleetConfig } from "../src/types.js";
 
 const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
@@ -20,6 +20,8 @@ const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
   skipSablier: true,
   metricsHistoryEnabled: false,
   restartAlertEnabled: true,
+  eventsEnabled: true,
+  eventDebounceMs: 2000,
   ...overrides,
 });
 
@@ -332,5 +334,145 @@ describe("DockerClient.getContainers", () => {
     t.after(stub.close);
 
     await assert.rejects(() => stub.client.getContainers(baseConfig()), /Docker API HTTP 500/);
+  });
+});
+
+describe("DockerClient.watchContainerEvents", () => {
+  const waitFor = async (predicate: () => boolean, timeoutMs = 2000): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate()) {
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for condition after ${timeoutMs}ms`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+
+  it("parses NDJSON events split across chunks with multi-byte UTF-8 and skips malformed lines", async (t) => {
+    const socketPath = makeTestSocketPath();
+    const requestUrls: string[] = [];
+    const received: DockerContainerEvent[] = [];
+
+    const name = "café-監視-🐳";
+    const ev1 = JSON.stringify({
+      status: "start",
+      id: "abc123",
+      time: 1700000001,
+      Actor: { ID: "abc123", Attributes: { name: `/${name}` } },
+    });
+    const ev2 = JSON.stringify({
+      Action: "destroy",
+      Actor: { ID: "def456", Attributes: { name: "temp-app" } },
+      time: 1700000002,
+    });
+    const streamPayload = Buffer.from(`${ev1}\n{bad-json\n\n${ev2}\n`, "utf8");
+    const marker = Buffer.from("🐳", "utf8");
+    const splitAt = streamPayload.indexOf(marker) + 2;
+    assert.ok(splitAt > 2);
+
+    const server = http.createServer((req, res) => {
+      requestUrls.push(req.url || "");
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.write(streamPayload.subarray(0, splitAt));
+      setTimeout(() => {
+        if (!res.destroyed) res.write(streamPayload.subarray(splitAt));
+      }, 15);
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const client = new DockerClient(socketPath);
+    const watcher = client.watchContainerEvents((ev) => received.push(ev), {
+      initialDelayMs: 20,
+      maxDelayMs: 100,
+      stableResetMs: 500,
+    });
+    t.after(async () => {
+      watcher.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await cleanupSocketPath(socketPath);
+    });
+
+    await waitFor(() => received.length === 2);
+
+    const expectedFilter = encodeURIComponent(
+      JSON.stringify({ type: ["container"], event: ["start", "die", "destroy"] }),
+    );
+    assert.equal(requestUrls[0], `/events?filters=${expectedFilter}`);
+    assert.deepEqual(received, [
+      { status: "start", id: "abc123", name, time: 1700000001 },
+      { status: "destroy", id: "def456", name: "temp-app", time: 1700000002 },
+    ]);
+  });
+
+  it("reconnects with exponential backoff on HTTP 500 and immediate disconnect", async (t) => {
+    const socketPath = makeTestSocketPath();
+    const connectTimes: number[] = [];
+    const received: DockerContainerEvent[] = [];
+
+    const server = http.createServer((_req, res) => {
+      connectTimes.push(Date.now());
+      const attempt = connectTimes.length;
+      if (attempt === 1) {
+        res.writeHead(500, { "content-type": "text/plain" });
+        res.end("boom");
+        return;
+      }
+      if (attempt === 2) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write(`${JSON.stringify({ status: "die", id: "c3", Actor: { Attributes: { name: "worker" } } })}\n`);
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const client = new DockerClient(socketPath);
+    const watcher = client.watchContainerEvents((ev) => received.push(ev), {
+      initialDelayMs: 30,
+      maxDelayMs: 200,
+      stableResetMs: 500,
+    });
+    t.after(async () => {
+      watcher.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await cleanupSocketPath(socketPath);
+    });
+
+    await waitFor(() => received.length === 1);
+
+    assert.equal(connectTimes.length, 3);
+    assert.ok(connectTimes[1] - connectTimes[0] >= 20, `expected first backoff >= 20ms, got ${connectTimes[1] - connectTimes[0]}`);
+    assert.ok(connectTimes[2] - connectTimes[1] >= 45, `expected second backoff >= 45ms, got ${connectTimes[2] - connectTimes[1]}`);
+    assert.deepEqual(received[0], { status: "die", id: "c3", name: "worker", time: undefined });
+  });
+
+  it("stops cleanly without scheduling further reconnects", async (t) => {
+    const socketPath = makeTestSocketPath();
+    let connections = 0;
+
+    const server = http.createServer((_req, res) => {
+      connections++;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.flushHeaders();
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const client = new DockerClient(socketPath);
+    const watcher = client.watchContainerEvents(() => {}, {
+      initialDelayMs: 20,
+      maxDelayMs: 100,
+      stableResetMs: 500,
+    });
+    t.after(async () => {
+      watcher.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await cleanupSocketPath(socketPath);
+    });
+
+    await waitFor(() => connections === 1);
+    watcher.stop();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(connections, 1);
   });
 });

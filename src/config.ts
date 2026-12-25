@@ -3,6 +3,9 @@ import { FleetConfig } from "./types.js";
 const DEFAULT_SYNC_INTERVAL_SEC = 30;
 const MIN_SYNC_INTERVAL_SEC = 5;
 const MAX_SYNC_INTERVAL_SEC = 2_147_483;
+const DEFAULT_EVENT_DEBOUNCE_MS = 2000;
+const MIN_EVENT_DEBOUNCE_MS = 100;
+const MAX_EVENT_DEBOUNCE_MS = 60_000;
 const FALSE_FLAGS = ["false", "0", "no", "off"];
 const TRUE_FLAGS = ["true", "1", "yes", "on"];
 const DEFAULT_IGNORE_LIST = ["kuvasz", "kuvasz-db", "kuvafleet"];
@@ -40,6 +43,24 @@ export const parseIntervalSec = (raw: string | undefined): number => {
   return clamped;
 };
 
+export const parseEventDebounceMs = (raw: string | undefined): number => {
+  const trimmed = raw?.trim();
+  if (!trimmed) return DEFAULT_EVENT_DEBOUNCE_MS;
+
+  const ms = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (!Number.isFinite(ms) || ms <= 0) {
+    console.warn(`[kuvafleet] Ignoring EVENT_DEBOUNCE_MS="${raw}"; using ${DEFAULT_EVENT_DEBOUNCE_MS}ms.`);
+    return DEFAULT_EVENT_DEBOUNCE_MS;
+  }
+
+  const clamped = Math.min(MAX_EVENT_DEBOUNCE_MS, Math.max(MIN_EVENT_DEBOUNCE_MS, ms));
+  if (clamped !== ms) {
+    console.warn(`[kuvafleet] EVENT_DEBOUNCE_MS="${raw}" is out of range; using ${clamped}ms.`);
+  }
+
+  return clamped;
+};
+
 export const parseFlag = (name: string, raw: string | undefined, fallback: boolean): boolean => {
   const value = raw?.trim().toLowerCase();
   if (!value) return fallback;
@@ -72,5 +93,7 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): FleetConfig =>
     skipSablier: parseFlag("SKIP_SABLIER", env.SKIP_SABLIER, true),
     metricsHistoryEnabled: parseFlag("METRICS_HISTORY_ENABLED", env.METRICS_HISTORY_ENABLED, false),
     restartAlertEnabled: parseFlag("RESTART_ALERT_ENABLED", env.RESTART_ALERT_ENABLED, true),
+    eventsEnabled: parseFlag("EVENTS_ENABLED", env.EVENTS_ENABLED, true),
+    eventDebounceMs: parseEventDebounceMs(env.EVENT_DEBOUNCE_MS),
   };
 };

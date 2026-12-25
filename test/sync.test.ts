@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MANAGED_BY_VALUE } from "../src/fleet.js";
-import { createSyncFleet, DockerSource, KuvaszTarget, verifyDockerHostWithRetry } from "../src/sync.js";
+import { createDebouncedSync, createSyncFleet, DockerSource, KuvaszTarget, verifyDockerHostWithRetry } from "../src/sync.js";
 import { KuvaszApiError } from "../src/kuvasz.js";
 import { ContainerInfo, FleetConfig, KuvaszDockerMonitor } from "../src/types.js";
 
@@ -18,6 +18,8 @@ const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
   skipSablier: true,
   metricsHistoryEnabled: false,
   restartAlertEnabled: true,
+  eventsEnabled: true,
+  eventDebounceMs: 2000,
   ...overrides,
 });
 
@@ -92,17 +94,19 @@ describe("createSyncFleet", () => {
     assert.deepEqual(events, ["add:new-a"]);
   });
 
-  it("ignores concurrent calls while a sync is already in flight", async () => {
+  it("runs one trailing resync when concurrent calls arrive while a sync is in flight", async () => {
     let calls = 0;
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
     });
 
     const docker: DockerSource = {
       async getContainers() {
         calls++;
-        await gate;
+        if (calls === 1) {
+          await firstGate;
+        }
         return [];
       },
     };
@@ -123,14 +127,53 @@ describe("createSyncFleet", () => {
     const first = syncFleet();
     assert.ok(getInFlight() !== null);
     await syncFleet();
+    await syncFleet();
     assert.equal(calls, 1);
 
-    release();
+    releaseFirst();
     await first;
     assert.equal(getInFlight(), null);
+    assert.equal(calls, 2);
 
     await syncFleet();
-    assert.equal(calls, 2);
+    assert.equal(calls, 3);
+  });
+
+  it("suppresses the trailing resync after cancelPending is called", async () => {
+    let calls = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const docker: DockerSource = {
+      async getContainers() {
+        calls++;
+        if (calls === 1) await firstGate;
+        return [];
+      },
+    };
+    const kuvasz: KuvaszTarget = {
+      async verifyDockerHost() {},
+      async getMonitors() {
+        return [];
+      },
+      async addMonitor() {
+        return 1;
+      },
+      async deleteMonitor() {
+        return true;
+      },
+    };
+
+    const { syncFleet, cancelPending } = createSyncFleet(baseConfig(), docker, kuvasz);
+    const first = syncFleet();
+    await syncFleet();
+    cancelPending();
+
+    releaseFirst();
+    await first;
+    assert.equal(calls, 1);
   });
 
   it("short-circuits remaining deletes and adds on fatal 401/403/405 errors", async () => {
@@ -293,5 +336,39 @@ describe("verifyDockerHostWithRetry", () => {
       /is not configured/,
     );
     assert.equal(hostAttempts, 1);
+  });
+});
+
+describe("createDebouncedSync", () => {
+  it("coalesces a burst of triggers into a single trailing sync", async (t) => {
+    let runs = 0;
+    const debounced = createDebouncedSync(async () => {
+      runs++;
+    }, 40);
+    t.after(() => debounced.stop());
+
+    debounced.trigger();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    debounced.trigger();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    debounced.trigger();
+
+    assert.equal(runs, 0);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(runs, 1);
+  });
+
+  it("cancels a pending trigger when stopped", async () => {
+    let runs = 0;
+    const debounced = createDebouncedSync(async () => {
+      runs++;
+    }, 30);
+
+    debounced.trigger();
+    debounced.stop();
+    debounced.trigger();
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(runs, 0);
   });
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { loadConfig, parseFlag, parseIgnoreList, parseIntervalSec } from "../src/config.js";
+import { loadConfig, parseEventDebounceMs, parseFlag, parseIgnoreList, parseIntervalSec } from "../src/config.js";
 
 describe("parseIgnoreList", () => {
   it("falls back to the kuvasz,kuvasz-db,kuvafleet defaults when unset", () => {
@@ -109,6 +109,31 @@ describe("parseIntervalSec", () => {
   });
 });
 
+describe("parseEventDebounceMs", () => {
+  it("returns the raw value when in range", () => {
+    assert.equal(parseEventDebounceMs("100"), 100);
+    assert.equal(parseEventDebounceMs("2000"), 2000);
+    assert.equal(parseEventDebounceMs("60000"), 60_000);
+  });
+
+  it("falls back to 2000 for unset, blank, zero, negative, or non-numeric input", () => {
+    assert.equal(parseEventDebounceMs(undefined), 2000);
+    assert.equal(parseEventDebounceMs(""), 2000);
+    assert.equal(parseEventDebounceMs("   "), 2000);
+    assert.equal(parseEventDebounceMs("0"), 2000);
+    assert.equal(parseEventDebounceMs("-10"), 2000);
+    assert.equal(parseEventDebounceMs("2s"), 2000);
+    assert.equal(parseEventDebounceMs("abc"), 2000);
+  });
+
+  it("clamps to [100, 60000]", () => {
+    assert.equal(parseEventDebounceMs("1"), 100);
+    assert.equal(parseEventDebounceMs("99"), 100);
+    assert.equal(parseEventDebounceMs("60001"), 60_000);
+    assert.equal(parseEventDebounceMs("999999999999999999999999"), 60_000);
+  });
+});
+
 describe("parseFlag", () => {
   it("returns the fallback for unset or blank values", () => {
     assert.equal(parseFlag("X", undefined, true), true);
@@ -162,6 +187,8 @@ describe("loadConfig", () => {
     assert.equal(config.skipSablier, true);
     assert.equal(config.metricsHistoryEnabled, false);
     assert.equal(config.restartAlertEnabled, true);
+    assert.equal(config.eventsEnabled, true);
+    assert.equal(config.eventDebounceMs, 2000);
   });
 
   it("falls back to defaults when trimmed optional strings are blank", () => {
@@ -173,6 +200,8 @@ describe("loadConfig", () => {
       AUTO_DEREGISTER: "false",
       METRICS_HISTORY_ENABLED: "yes",
       RESTART_ALERT_ENABLED: "0",
+      EVENTS_ENABLED: "false",
+      EVENT_DEBOUNCE_MS: "500",
     });
 
     assert.equal(config.dockerSocket, "/var/run/docker.sock");
@@ -181,5 +210,7 @@ describe("loadConfig", () => {
     assert.equal(config.autoDeregister, false);
     assert.equal(config.metricsHistoryEnabled, true);
     assert.equal(config.restartAlertEnabled, false);
+    assert.equal(config.eventsEnabled, false);
+    assert.equal(config.eventDebounceMs, 500);
   });
 });

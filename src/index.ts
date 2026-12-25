@@ -1,7 +1,7 @@
 import { loadConfig } from "./config.js";
-import { DockerClient } from "./docker.js";
+import { DockerClient, EventStreamHandle } from "./docker.js";
 import { KuvaszClient } from "./kuvasz.js";
-import { createSyncFleet, verifyDockerHostWithRetry } from "./sync.js";
+import { createDebouncedSync, createSyncFleet, verifyDockerHostWithRetry } from "./sync.js";
 
 const SHUTDOWN_GRACE_MS = 5000;
 
@@ -16,10 +16,20 @@ const main = async () => {
 
   await verifyDockerHostWithRetry(() => kuvasz.verifyDockerHost());
 
-  const { syncFleet, getInFlight } = createSyncFleet(config, docker, kuvasz);
+  const { syncFleet, getInFlight, cancelPending } = createSyncFleet(config, docker, kuvasz);
+  const debouncedSync = createDebouncedSync(syncFleet, config.eventDebounceMs);
 
   await syncFleet();
   const timer = setInterval(() => void syncFleet(), config.syncIntervalMs);
+
+  let eventsWatcher: EventStreamHandle | null = null;
+  if (config.eventsEnabled) {
+    eventsWatcher = docker.watchContainerEvents((event) => {
+      const label = event.name ?? event.id.slice(0, 12);
+      console.log(`[kuvafleet] Container event: ${event.status} ${label}`);
+      debouncedSync.trigger();
+    });
+  }
 
   let shuttingDown = false;
   const shutdown = (sig: string) => {
@@ -27,6 +37,9 @@ const main = async () => {
     shuttingDown = true;
     console.log(`[kuvafleet] Received ${sig}. Exiting...`);
     clearInterval(timer);
+    eventsWatcher?.stop();
+    debouncedSync.stop();
+    cancelPending();
 
     const pending = getInFlight();
     if (!pending) {

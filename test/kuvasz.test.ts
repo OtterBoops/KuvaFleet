@@ -51,6 +51,8 @@ const baseConfig = (url: string, overrides: Partial<FleetConfig> = {}): FleetCon
   skipSablier: true,
   metricsHistoryEnabled: false,
   restartAlertEnabled: true,
+  eventsEnabled: true,
+  eventDebounceMs: 2000,
   ...overrides,
 });
 
