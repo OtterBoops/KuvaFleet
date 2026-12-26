@@ -1,4 +1,7 @@
+import { parseDockerTarget } from "./docker.js";
 import { FleetConfig } from "./types.js";
+
+const DEFAULT_DOCKER_SOCKET = "/var/run/docker.sock";
 
 const DEFAULT_SYNC_INTERVAL_SEC = 30;
 const MIN_SYNC_INTERVAL_SEC = 5;
@@ -80,11 +83,14 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): FleetConfig =>
     throw new Error("Missing required env: KUVASZ_API_KEY must be provided.");
   }
 
+  const dockerSocket = env.DOCKER_HOST?.trim() || env.DOCKER_SOCKET?.trim() || DEFAULT_DOCKER_SOCKET;
+  parseDockerTarget(dockerSocket);
+
   return {
     kuvaszUrl,
     kuvaszApiKey,
     kuvaszDockerHost: env.KUVASZ_DOCKER_HOST?.trim() || "local",
-    dockerSocket: env.DOCKER_SOCKET?.trim() || "/var/run/docker.sock",
+    dockerSocket,
     syncIntervalMs: parseIntervalSec(env.SYNC_INTERVAL) * 1000,
     autoDeregister: parseFlag("AUTO_DEREGISTER", env.AUTO_DEREGISTER, true),
     defaultGroup: env.DEFAULT_GROUP?.trim() || "Standalone",

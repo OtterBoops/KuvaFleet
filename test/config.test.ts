@@ -213,4 +213,45 @@ describe("loadConfig", () => {
     assert.equal(config.eventsEnabled, false);
     assert.equal(config.eventDebounceMs, 500);
   });
+
+  it("accepts DOCKER_HOST with tcp://, http://, and unix:// endpoints and prefers it over DOCKER_SOCKET", () => {
+    const tcpConfig = loadConfig({
+      KUVASZ_API_KEY: "secret-key-123456",
+      DOCKER_HOST: "  tcp://docker-socket-proxy:2375  ",
+      DOCKER_SOCKET: "/var/run/docker.sock",
+    });
+    assert.equal(tcpConfig.dockerSocket, "tcp://docker-socket-proxy:2375");
+
+    const httpConfig = loadConfig({
+      KUVASZ_API_KEY: "secret-key-123456",
+      DOCKER_HOST: "http://docker-socket-proxy:2375",
+    });
+    assert.equal(httpConfig.dockerSocket, "http://docker-socket-proxy:2375");
+
+    const unixConfig = loadConfig({
+      KUVASZ_API_KEY: "secret-key-123456",
+      DOCKER_HOST: "unix:///var/run/docker.sock",
+    });
+    assert.equal(unixConfig.dockerSocket, "unix:///var/run/docker.sock");
+  });
+
+  it("falls back to DOCKER_SOCKET when DOCKER_HOST is blank and supports URL syntax in DOCKER_SOCKET", () => {
+    const config = loadConfig({
+      KUVASZ_API_KEY: "secret-key-123456",
+      DOCKER_HOST: "   ",
+      DOCKER_SOCKET: "tcp://docker-socket-proxy:2375",
+    });
+    assert.equal(config.dockerSocket, "tcp://docker-socket-proxy:2375");
+  });
+
+  it("throws when DOCKER_HOST or DOCKER_SOCKET uses an unsupported or malformed endpoint", () => {
+    assert.throws(
+      () => loadConfig({ KUVASZ_API_KEY: "secret-key-123456", DOCKER_HOST: "https://docker-socket-proxy:2376" }),
+      /Unsupported Docker endpoint scheme/,
+    );
+    assert.throws(
+      () => loadConfig({ KUVASZ_API_KEY: "secret-key-123456", DOCKER_SOCKET: "unix://var/run/docker.sock" }),
+      /Invalid unix:\/\/ Docker endpoint/,
+    );
+  });
 });
