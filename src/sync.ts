@@ -1,6 +1,6 @@
 import { planMonitorSync } from "./fleet.js";
 import { isFatalKuvaszError } from "./kuvasz.js";
-import { ContainerInfo, FleetConfig, KuvaszDockerMonitor } from "./types.js";
+import { ContainerInfo, FleetConfig, KuvaszDockerMonitor, MonitorPatch } from "./types.js";
 
 const DEFAULT_VERIFY_MAX_ATTEMPTS = 5;
 const DEFAULT_VERIFY_INITIAL_DELAY_MS = 1000;
@@ -13,6 +13,7 @@ export interface KuvaszTarget {
   verifyDockerHost(): Promise<void>;
   getMonitors(): Promise<KuvaszDockerMonitor[]>;
   addMonitor(container: ContainerInfo): Promise<number | null>;
+  updateMonitor(monitorId: number, patch: MonitorPatch, container?: string): Promise<boolean>;
   deleteMonitor(monitorId: number, container: string): Promise<boolean>;
 }
 
@@ -58,15 +59,18 @@ export const createSyncFleet = (config: FleetConfig, docker: DockerSource, kuvas
     try {
       const containers = await docker.getContainers(config);
       const activeContainers = containers.filter((c) => !c.ignored);
-      const activeNames = new Set(activeContainers.map((c) => c.name));
 
       const existingMonitors = await kuvasz.getMonitors();
-      const plan = planMonitorSync(existingMonitors, activeNames, config.kuvaszDockerHost);
+      const plan = planMonitorSync(existingMonitors, activeContainers, config);
 
       if (config.autoDeregister) {
         for (const stale of plan.stale) {
           await kuvasz.deleteMonitor(stale.id, stale.container);
         }
+      }
+
+      for (const update of plan.toUpdate) {
+        await kuvasz.updateMonitor(update.id, update.patch, update.container);
       }
 
       for (const c of activeContainers) {

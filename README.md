@@ -153,7 +153,7 @@ services:
       kuvafleet.restart-alert: "false"
 ```
 
-Labels are read when a monitor is created, not updated afterwards: changing monitor labels on a container that already has a monitor is ignored until that monitor is deleted and recreated by the next sync. KuvaFleet does not PATCH existing monitors.
+KuvaFleet reconciles monitor labels (`kuvafleet.name`, `kuvafleet.group`, `kuvafleet.interval`, `kuvafleet.integrations`, `kuvafleet.failure-threshold`, `kuvafleet.timeout-ms`, `kuvafleet.metrics`, `kuvafleet.restart-alert`) and global defaults (`DEFAULT_GROUP`, `DEFAULT_INTERVAL`, `DEFAULT_INTEGRATIONS`, `FAILURE_COUNT_THRESHOLD`, `TIMEOUT_MS`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`) on existing KuvaFleet-managed monitors via `PATCH /api/v2/docker-monitors/{id}`, preserving uptime and metrics history. Hand-made monitors are never modified.
 
 ---
 
