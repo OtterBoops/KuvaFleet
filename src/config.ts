@@ -4,8 +4,10 @@ import { FleetConfig } from "./types.js";
 const DEFAULT_DOCKER_SOCKET = "/var/run/docker.sock";
 
 const DEFAULT_SYNC_INTERVAL_SEC = 30;
+const DEFAULT_MONITOR_INTERVAL_SEC = 60;
 const MIN_SYNC_INTERVAL_SEC = 5;
 const MAX_SYNC_INTERVAL_SEC = 2_147_483;
+const MAX_INT32 = 2_147_483_647;
 const DEFAULT_EVENT_DEBOUNCE_MS = 2000;
 const MIN_EVENT_DEBOUNCE_MS = 100;
 const MAX_EVENT_DEBOUNCE_MS = 60_000;
@@ -50,6 +52,58 @@ export const parseIntervalSec = (raw: string | undefined): number => {
   return clamped;
 };
 
+export const parseDefaultIntervalSec = (raw: string | undefined): number => {
+  const trimmed = raw?.trim();
+  if (!trimmed) return DEFAULT_MONITOR_INTERVAL_SEC;
+
+  const sec = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (!Number.isFinite(sec) || sec <= 0) {
+    console.warn(`[kuvafleet] Ignoring DEFAULT_INTERVAL="${raw}"; using ${DEFAULT_MONITOR_INTERVAL_SEC} seconds.`);
+    return DEFAULT_MONITOR_INTERVAL_SEC;
+  }
+
+  const clamped = Math.min(MAX_SYNC_INTERVAL_SEC, Math.max(MIN_SYNC_INTERVAL_SEC, sec));
+  if (clamped !== sec) {
+    console.warn(`[kuvafleet] DEFAULT_INTERVAL="${raw}" is out of range; using ${clamped} seconds.`);
+  }
+
+  return clamped;
+};
+
+export const parseIntegrationsList = (raw: string): string[] =>
+  Array.from(
+    new Set(
+      raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  );
+
+export const parseDefaultIntegrations = (raw: string | undefined): string[] | undefined => {
+  if (raw === undefined) return undefined;
+  const list = parseIntegrationsList(raw);
+  return list.length > 0 ? list : undefined;
+};
+
+export const parseOptionalPositiveInt = (name: string, raw: string | undefined, unit = ""): number | undefined => {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+
+  const value = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (!Number.isFinite(value) || value <= 0) {
+    console.warn(`[kuvafleet] Ignoring ${name}="${raw}"; using Kuvasz default.`);
+    return undefined;
+  }
+
+  const clamped = Math.min(MAX_INT32, value);
+  if (clamped !== value) {
+    console.warn(`[kuvafleet] ${name}="${raw}" is out of range; using ${clamped}${unit}.`);
+  }
+
+  return clamped;
+};
+
 export const parseEventDebounceMs = (raw: string | undefined): number => {
   const trimmed = raw?.trim();
   if (!trimmed) return DEFAULT_EVENT_DEBOUNCE_MS;
@@ -68,12 +122,22 @@ export const parseEventDebounceMs = (raw: string | undefined): number => {
   return clamped;
 };
 
-export const parseFlag = (name: string, raw: string | undefined, fallback: boolean): boolean => {
+export const parseOptionalFlag = (raw: string | undefined): boolean | undefined => {
   const value = raw?.trim().toLowerCase();
-  if (!value) return fallback;
+  if (!value) return undefined;
 
   if (FALSE_FLAGS.includes(value)) return false;
   if (TRUE_FLAGS.includes(value)) return true;
+
+  return undefined;
+};
+
+export const parseFlag = (name: string, raw: string | undefined, fallback: boolean): boolean => {
+  const value = raw?.trim();
+  if (!value) return fallback;
+
+  const parsed = parseOptionalFlag(value);
+  if (parsed !== undefined) return parsed;
 
   console.warn(`[kuvafleet] Ignoring ${name}="${raw}"; using ${fallback}.`);
   return fallback;
@@ -98,6 +162,10 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): FleetConfig =>
     syncIntervalMs: parseIntervalSec(env.SYNC_INTERVAL) * 1000,
     autoDeregister: parseFlag("AUTO_DEREGISTER", env.AUTO_DEREGISTER, true),
     defaultGroup: env.DEFAULT_GROUP?.trim() || "Standalone",
+    defaultInterval: parseDefaultIntervalSec(env.DEFAULT_INTERVAL),
+    defaultIntegrations: parseDefaultIntegrations(env.DEFAULT_INTEGRATIONS),
+    failureCountThreshold: parseOptionalPositiveInt("FAILURE_COUNT_THRESHOLD", env.FAILURE_COUNT_THRESHOLD),
+    timeoutMs: parseOptionalPositiveInt("TIMEOUT_MS", env.TIMEOUT_MS, "ms"),
     ignorePatterns: parseIgnoreList(env.IGNORE_CONTAINERS),
     ignoreGroupPatterns: parseIgnoreGroups(env.IGNORE_GROUPS),
     skipBuildx: parseFlag("SKIP_BUILDX", env.SKIP_BUILDX, true),

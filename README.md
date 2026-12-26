@@ -13,7 +13,7 @@ Adding monitor entries to Kuvasz for every single service across dozens of compo
 - **Opt-out filtering:** Exclude temp or internal containers with wildcard environment variables or a single label.
 - **Lightweight:** Single small container, zero runtime dependencies, uses Node's built-in `fetch`.
 
-Each monitor is created with `name`, `dockerHost`, `container`, `category`, `uptimeCheckInterval` (minimum 5 seconds, default 60), `enabled: true`, `metricsHistoryEnabled`, `restartAlertEnabled`, and `metaValues: { managedBy: "kuvafleet" }`.
+Each monitor is created with `name`, `dockerHost`, `container`, `category`, `uptimeCheckInterval` (minimum 5 seconds, default 60), `enabled: true`, `metricsHistoryEnabled`, `restartAlertEnabled`, optional `integrations`, `failureCountThreshold`, `timeoutMs`, and `metaValues: { managedBy: "kuvafleet" }`.
 
 ---
 
@@ -87,13 +87,17 @@ KuvaFleet needs to read the Docker socket itself to discover containers, while K
 | `EVENT_DEBOUNCE_MS` | `2000` | Trailing debounce window in milliseconds for Docker event bursts (clamped to 100..60000) |
 | `AUTO_DEREGISTER` | `true` | Delete stale monitors when containers are destroyed or ignored |
 | `DEFAULT_GROUP` | `Standalone` | Category for containers without a compose project or `kuvafleet.group` label |
+| `DEFAULT_INTERVAL` | `60` | Default monitor check interval in seconds for containers without `kuvafleet.interval` (clamped to 5..2147483) |
+| `DEFAULT_INTEGRATIONS` | *(unset)* | Comma-separated Kuvasz integration IDs to attach by default (e.g. `slack:ops,discord:alerts`) |
+| `FAILURE_COUNT_THRESHOLD` | *(unset)* | Default consecutive failed checks before alerting (positive integer; unset uses Kuvasz's default) |
+| `TIMEOUT_MS` | *(unset)* | Default Docker check timeout in milliseconds (positive integer; unset uses Kuvasz's default) |
 | `IGNORE_CONTAINERS` | `kuvasz,kuvasz-db,kuvafleet` | Comma-separated names or wildcards (`*-dev,builder-*`). Unset keeps the default; an empty value ignores nothing |
 | `IGNORE_GROUPS` | *(empty)* | Comma-separated group/Compose project names or wildcards (`dev-*,staging`) matched against resolved `groupName` or `com.docker.compose.project`; set `kuvafleet.ignore: "false"` on a container to monitor it anyway |
 | `SKIP_BUILDX` | `true` | Ignore Docker Buildx / BuildKit builders |
 | `SKIP_SABLIER` | `true` | Ignore Sablier on-demand sleeping containers (`sablier.enable: "true"`); set `kuvafleet.ignore: "false"` on a container to monitor it anyway |
 | `SKIP_EXITED_CLEAN` | `true` | Skip unmonitored containers in `exited` state with exit code `0` (such as one-shot init/migration containers); already-monitored containers remain monitored and `kuvafleet.ignore: "false"` opts a container in |
-| `METRICS_HISTORY_ENABLED` | `false` | Sets Kuvasz monitor `metricsHistoryEnabled` (CPU and memory sampling) |
-| `RESTART_ALERT_ENABLED` | `true` | Sets Kuvasz monitor `restartAlertEnabled` |
+| `METRICS_HISTORY_ENABLED` | `false` | Default Kuvasz monitor `metricsHistoryEnabled` (CPU and memory sampling); overridable per container with `kuvafleet.metrics` |
+| `RESTART_ALERT_ENABLED` | `true` | Default Kuvasz monitor `restartAlertEnabled`; overridable per container with `kuvafleet.restart-alert` |
 
 Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `SKIP_EXITED_CLEAN`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`, `EVENTS_ENABLED`) accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, case-insensitively. Blank values silently use the default; any other non-empty value logs a warning and falls back to the default. `SYNC_INTERVAL` must be a whole number of seconds: values that are not entirely digits (for example `2m` or `10min`) log a warning and fall back to `30`, values below 5 are raised to 5, and values above 2147483 are lowered to 2147483. `EVENT_DEBOUNCE_MS` must be a whole number of milliseconds: invalid values fall back to `2000`, and out-of-range values are clamped to `100`..`60000`. The `kuvafleet.interval` label takes a whole number of seconds, is capped at 2147483, and is ignored when it is below 5 or not entirely digits.
 
@@ -132,9 +136,24 @@ services:
 
       # Override the check interval (seconds, minimum 5)
       kuvafleet.interval: "120"
+
+      # Override attached Kuvasz integration IDs (comma-separated; "" clears DEFAULT_INTEGRATIONS)
+      kuvafleet.integrations: "slack:ops,discord:alerts"
+
+      # Override consecutive failed checks before alerting (positive integer)
+      kuvafleet.failure-threshold: "3"
+
+      # Override Docker check timeout in milliseconds (positive integer)
+      kuvafleet.timeout-ms: "5000"
+
+      # Override METRICS_HISTORY_ENABLED for this container
+      kuvafleet.metrics: "true"
+
+      # Override RESTART_ALERT_ENABLED for this container
+      kuvafleet.restart-alert: "false"
 ```
 
-Labels are read when a monitor is created, not updated afterwards: changing `kuvafleet.name`, `kuvafleet.group` or `kuvafleet.interval` on a container that already has a monitor is ignored until that monitor is deleted and recreated by the next sync. KuvaFleet does not PATCH existing monitors.
+Labels are read when a monitor is created, not updated afterwards: changing monitor labels on a container that already has a monitor is ignored until that monitor is deleted and recreated by the next sync. KuvaFleet does not PATCH existing monitors.
 
 ---
 

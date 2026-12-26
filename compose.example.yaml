@@ -88,6 +88,18 @@ services:
       # Optional: category for containers without a compose project or kuvafleet.group label (default: Standalone)
       # - DEFAULT_GROUP=Standalone
 
+      # Optional: default check interval in seconds (default: 60, minimum: 5)
+      # - DEFAULT_INTERVAL=60
+
+      # Optional: comma-separated Kuvasz integration IDs to attach by default
+      # - DEFAULT_INTEGRATIONS=slack:ops,discord:alerts
+
+      # Optional: consecutive failed checks before alerting (positive integer)
+      # - FAILURE_COUNT_THRESHOLD=3
+
+      # Optional: Docker check timeout in milliseconds (positive integer)
+      # - TIMEOUT_MS=5000
+
       # Optional: Docker daemon endpoint (default: /var/run/docker.sock).
       # Supports Unix socket paths, unix:///var/run/docker.sock, tcp://host:port, or http://host:port (e.g. docker-socket-proxy).
       # DOCKER_HOST takes precedence over DOCKER_SOCKET when both are set.

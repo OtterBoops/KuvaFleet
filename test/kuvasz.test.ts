@@ -46,6 +46,7 @@ const baseConfig = (url: string, overrides: Partial<FleetConfig> = {}): FleetCon
   syncIntervalMs: 30_000,
   autoDeregister: true,
   defaultGroup: "Standalone",
+  defaultInterval: 60,
   ignorePatterns: [],
   ignoreGroupPatterns: [],
   skipBuildx: true,
@@ -99,6 +100,30 @@ describe("buildMonitorPayload", () => {
     assert.equal(buildMonitorPayload({ ...payloadInput, interval: 120 }).uptimeCheckInterval, 120);
     assert.equal(buildMonitorPayload({ ...payloadInput, interval: 5 }).uptimeCheckInterval, 5);
     assert.equal(buildMonitorPayload({ ...payloadInput, interval: 1 }).uptimeCheckInterval, 5);
+  });
+
+  it("omits optional alerting and timeout fields when undefined and includes them when provided", () => {
+    const minimal = buildMonitorPayload(payloadInput);
+    assert.equal("integrations" in minimal, false);
+    assert.equal("failureCountThreshold" in minimal, false);
+    assert.equal("timeoutMs" in minimal, false);
+
+    const full = buildMonitorPayload({
+      ...payloadInput,
+      integrations: ["slack:ops", "discord:alerts"],
+      failureCountThreshold: 3,
+      timeoutMs: 5000,
+    });
+    assert.deepEqual(full.integrations, ["slack:ops", "discord:alerts"]);
+    assert.equal(full.failureCountThreshold, 3);
+    assert.equal(full.timeoutMs, 5000);
+
+    const emptyIntegrations = buildMonitorPayload({ ...payloadInput, integrations: [] });
+    assert.deepEqual(emptyIntegrations.integrations, []);
+
+    const clamped = buildMonitorPayload({ ...payloadInput, failureCountThreshold: 0, timeoutMs: -5 });
+    assert.equal(clamped.failureCountThreshold, 1);
+    assert.equal(clamped.timeoutMs, 1);
   });
 });
 
@@ -206,6 +231,70 @@ describe("KuvaszClient.addMonitor", () => {
       enabled: true,
       metricsHistoryEnabled: true,
       restartAlertEnabled: false,
+      metaValues: { managedBy: "kuvafleet" },
+    });
+  });
+
+  it("applies global defaults and lets per-container labels override them", async (t) => {
+    const stub = await startStub((_req, res) => json(res, 201, { id: 99, name: "app" }));
+    t.after(stub.close);
+
+    const client = new KuvaszClient(
+      baseConfig(stub.url, {
+        defaultInterval: 90,
+        defaultIntegrations: ["slack:default"],
+        failureCountThreshold: 2,
+        timeoutMs: 4000,
+        metricsHistoryEnabled: true,
+        restartAlertEnabled: true,
+      }),
+    );
+
+    await client.addMonitor({
+      name: "inherited",
+      ignored: false,
+      groupName: "ops",
+    });
+
+    await client.addMonitor({
+      name: "overridden",
+      ignored: false,
+      groupName: "ops",
+      interval: 15,
+      integrations: [],
+      failureCountThreshold: 5,
+      timeoutMs: 10_000,
+      metricsHistoryEnabled: false,
+      restartAlertEnabled: false,
+    });
+
+    assert.equal(stub.requests.length, 2);
+    assert.deepEqual(JSON.parse(stub.requests[0].body), {
+      name: "inherited",
+      dockerHost: "local",
+      container: "inherited",
+      category: "ops",
+      uptimeCheckInterval: 90,
+      enabled: true,
+      metricsHistoryEnabled: true,
+      restartAlertEnabled: true,
+      integrations: ["slack:default"],
+      failureCountThreshold: 2,
+      timeoutMs: 4000,
+      metaValues: { managedBy: "kuvafleet" },
+    });
+    assert.deepEqual(JSON.parse(stub.requests[1].body), {
+      name: "overridden",
+      dockerHost: "local",
+      container: "overridden",
+      category: "ops",
+      uptimeCheckInterval: 15,
+      enabled: true,
+      metricsHistoryEnabled: false,
+      restartAlertEnabled: false,
+      integrations: [],
+      failureCountThreshold: 5,
+      timeoutMs: 10_000,
       metaValues: { managedBy: "kuvafleet" },
     });
   });
