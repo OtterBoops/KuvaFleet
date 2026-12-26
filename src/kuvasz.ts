@@ -1,53 +1,9 @@
-import { MANAGED_BY_VALUE } from "./fleet.js";
-import { ContainerInfo, FleetConfig, KuvaszDockerHost, KuvaszDockerMonitor } from "./types.js";
+import { buildMonitorPayload, DEFAULT_INTERVAL_SEC, MIN_INTERVAL_SEC, MonitorPayload, MonitorPayloadInput } from "./fleet.js";
+import { ContainerInfo, FleetConfig, KuvaszDockerHost, KuvaszDockerMonitor, MonitorPatch } from "./types.js";
 
 const REQUEST_TIMEOUT_MS = 10000;
 
-export const MIN_INTERVAL_SEC = 5;
-export const DEFAULT_INTERVAL_SEC = 60;
-
-export interface MonitorPayloadInput {
-  container: string;
-  displayName?: string;
-  dockerHost: string;
-  category: string;
-  interval?: number;
-  metricsHistoryEnabled: boolean;
-  restartAlertEnabled: boolean;
-  integrations?: string[];
-  failureCountThreshold?: number;
-  timeoutMs?: number;
-}
-
-export interface MonitorPayload {
-  name: string;
-  dockerHost: string;
-  container: string;
-  category: string;
-  uptimeCheckInterval: number;
-  enabled: true;
-  metricsHistoryEnabled: boolean;
-  restartAlertEnabled: boolean;
-  integrations?: string[];
-  failureCountThreshold?: number;
-  timeoutMs?: number;
-  metaValues: { managedBy: string };
-}
-
-export const buildMonitorPayload = (input: MonitorPayloadInput): MonitorPayload => ({
-  name: input.displayName || input.container,
-  dockerHost: input.dockerHost,
-  container: input.container,
-  category: input.category,
-  uptimeCheckInterval: Math.max(MIN_INTERVAL_SEC, input.interval ?? DEFAULT_INTERVAL_SEC),
-  enabled: true,
-  metricsHistoryEnabled: input.metricsHistoryEnabled,
-  restartAlertEnabled: input.restartAlertEnabled,
-  ...(input.integrations !== undefined ? { integrations: input.integrations } : {}),
-  ...(input.failureCountThreshold !== undefined ? { failureCountThreshold: Math.max(1, input.failureCountThreshold) } : {}),
-  ...(input.timeoutMs !== undefined ? { timeoutMs: Math.max(1, input.timeoutMs) } : {}),
-  metaValues: { managedBy: MANAGED_BY_VALUE },
-});
+export { buildMonitorPayload, DEFAULT_INTERVAL_SEC, MIN_INTERVAL_SEC, type MonitorPayload, type MonitorPayloadInput };
 
 export class KuvaszApiError extends Error {
   constructor(
@@ -68,7 +24,7 @@ export class KuvaszClient {
   private async request<T>(path: string, init: RequestInit = {}): Promise<T | null> {
     const base = this.config.kuvaszUrl.replace(/\/+$/, "");
     const headers: Record<string, string> = { "X-API-KEY": this.config.kuvaszApiKey };
-    if (init.method === "POST") headers["Content-Type"] = "application/json";
+    if (init.method === "POST" || init.method === "PATCH") headers["Content-Type"] = "application/json";
 
     const res = await fetch(`${base}${path}`, {
       ...init,
@@ -142,6 +98,24 @@ export class KuvaszClient {
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`[kuvafleet] ! Failed to add '${container.name}': ${msg}`);
       return null;
+    }
+  }
+
+  public async updateMonitor(monitorId: number, patch: MonitorPatch, container?: string): Promise<boolean> {
+    const label = container ? `'${container}' (id: ${monitorId})` : `id: ${monitorId}`;
+    const fields = Object.keys(patch).join(", ");
+    try {
+      await this.request(`/api/v2/docker-monitors/${monitorId}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      console.log(`[kuvafleet] ~ Updated monitor ${label} (${fields})`);
+      return true;
+    } catch (err) {
+      if (isFatalKuvaszError(err)) throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[kuvafleet] ! Failed to update ${label}: ${msg}`);
+      return false;
     }
   }
 

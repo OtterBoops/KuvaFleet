@@ -33,12 +33,17 @@ const container = (name: string, ignored = false, extra: Partial<ContainerInfo> 
   ...extra,
 });
 
-const managedMonitor = (id: number, name: string): KuvaszDockerMonitor => ({
+const managedMonitor = (id: number, name: string, extra: Partial<KuvaszDockerMonitor> = {}): KuvaszDockerMonitor => ({
   id,
   name,
   dockerHost: "local",
   container: name,
+  category: "Standalone",
+  uptimeCheckInterval: 60,
+  metricsHistoryEnabled: false,
+  restartAlertEnabled: true,
   metaValues: { managedBy: MANAGED_BY_VALUE },
+  ...extra,
 });
 
 describe("createSyncFleet", () => {
@@ -56,6 +61,10 @@ describe("createSyncFleet", () => {
       },
       async deleteMonitor(id, name) {
         events.push(`delete:${id}:${name}`);
+        return true;
+      },
+      async updateMonitor(id, _patch, name) {
+        events.push(`update:${id}:${name}`);
         return true;
       },
       async addMonitor(c) {
@@ -84,6 +93,10 @@ describe("createSyncFleet", () => {
       },
       async deleteMonitor(id, name) {
         events.push(`delete:${id}:${name}`);
+        return true;
+      },
+      async updateMonitor(id, _patch, name) {
+        events.push(`update:${id}:${name}`);
         return true;
       },
       async addMonitor(c) {
@@ -121,6 +134,9 @@ describe("createSyncFleet", () => {
       },
       async addMonitor() {
         return 1;
+      },
+      async updateMonitor() {
+        return true;
       },
       async deleteMonitor() {
         return true;
@@ -165,6 +181,9 @@ describe("createSyncFleet", () => {
       async addMonitor() {
         return 1;
       },
+      async updateMonitor() {
+        return true;
+      },
       async deleteMonitor() {
         return true;
       },
@@ -197,6 +216,10 @@ describe("createSyncFleet", () => {
           events.push(`delete:${id}:${name}`);
           throw new KuvaszApiError(status, "fatal");
         },
+        async updateMonitor(id, _patch, name) {
+          events.push(`update:${id}:${name}`);
+          return true;
+        },
         async addMonitor(c) {
           events.push(`add:${c.name}`);
           return 1;
@@ -221,6 +244,9 @@ describe("createSyncFleet", () => {
         return [];
       },
       async deleteMonitor() {
+        return true;
+      },
+      async updateMonitor() {
         return true;
       },
       async addMonitor(c) {
@@ -248,6 +274,9 @@ describe("createSyncFleet", () => {
         return [];
       },
       async deleteMonitor() {
+        return true;
+      },
+      async updateMonitor() {
         return true;
       },
       async addMonitor(c) {
@@ -283,6 +312,10 @@ describe("createSyncFleet", () => {
         events.push(`delete:${id}:${name}`);
         return true;
       },
+      async updateMonitor(id, _patch, name) {
+        events.push(`update:${id}:${name}`);
+        return true;
+      },
       async addMonitor(c) {
         events.push(`add:${c.name}`);
         return 100;
@@ -293,6 +326,102 @@ describe("createSyncFleet", () => {
     await syncFleet();
 
     assert.deepEqual(events, ["delete:2:ignored-exited", "add:crashed-service"]);
+  });
+
+  it("updates drifted managed monitors in place and leaves hand-made monitors untouched", async () => {
+    const events: string[] = [];
+    const patches: Array<{ id: number; patch: unknown; container?: string }> = [];
+    const docker: DockerSource = {
+      async getContainers() {
+        return [
+          container("kept"),
+          container("drifted", false, { customName: "API", groupName: "Backend", interval: 15 }),
+          container("hand-made", false, { customName: "Ignored Label", groupName: "Backend", interval: 15 }),
+          container("new-a"),
+        ];
+      },
+    };
+    const kuvasz: KuvaszTarget = {
+      async verifyDockerHost() {},
+      async getMonitors() {
+        return [
+          managedMonitor(1, "stale-a"),
+          managedMonitor(2, "kept"),
+          managedMonitor(3, "drifted"),
+          {
+            id: 4,
+            name: "Manual Monitor",
+            dockerHost: "local",
+            container: "hand-made",
+            category: "Manual",
+            uptimeCheckInterval: 300,
+            metricsHistoryEnabled: true,
+            restartAlertEnabled: false,
+          },
+        ];
+      },
+      async deleteMonitor(id, name) {
+        events.push(`delete:${id}:${name}`);
+        return true;
+      },
+      async updateMonitor(id, patch, name) {
+        events.push(`update:${id}:${name}`);
+        patches.push({ id, patch, container: name });
+        return true;
+      },
+      async addMonitor(c) {
+        events.push(`add:${c.name}`);
+        return 100;
+      },
+    };
+
+    const { syncFleet } = createSyncFleet(baseConfig({ metricsHistoryEnabled: true }), docker, kuvasz);
+    await syncFleet();
+
+    assert.deepEqual(events, ["delete:1:stale-a", "update:2:kept", "update:3:drifted", "add:new-a"]);
+    assert.deepEqual(patches, [
+      { id: 2, container: "kept", patch: { metricsHistoryEnabled: true } },
+      {
+        id: 3,
+        container: "drifted",
+        patch: { name: "API", category: "Backend", uptimeCheckInterval: 15, metricsHistoryEnabled: true },
+      },
+    ]);
+  });
+
+  it("short-circuits remaining updates and adds on fatal errors from updateMonitor", async () => {
+    const events: string[] = [];
+    const docker: DockerSource = {
+      async getContainers() {
+        return [
+          container("drifted-a", false, { groupName: "NewGroup" }),
+          container("drifted-b", false, { groupName: "NewGroup" }),
+          container("new-a"),
+        ];
+      },
+    };
+    const kuvasz: KuvaszTarget = {
+      async verifyDockerHost() {},
+      async getMonitors() {
+        return [managedMonitor(1, "drifted-a"), managedMonitor(2, "drifted-b")];
+      },
+      async deleteMonitor() {
+        return true;
+      },
+      async updateMonitor(id, _patch, name) {
+        events.push(`update:${id}:${name}`);
+        throw new KuvaszApiError(405, "read-only");
+      },
+      async addMonitor(c) {
+        events.push(`add:${c.name}`);
+        return 1;
+      },
+    };
+
+    const { syncFleet } = createSyncFleet(baseConfig(), docker, kuvasz);
+    await syncFleet();
+
+    assert.deepEqual(events, ["update:1:drifted-a"]);
   });
 });
 

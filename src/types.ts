@@ -22,6 +22,7 @@ export interface KuvaszDockerHost {
 export interface KuvaszDockerMonitor {
   id: number;
   name: string;
+  displayName?: string | null;
   dockerHost: string;
   container: string;
   category?: string | null;
@@ -32,6 +33,17 @@ export interface KuvaszDockerMonitor {
   failureCountThreshold?: number;
   timeoutMs?: number;
   metaValues?: Record<string, string>;
+}
+
+export interface MonitorPatch {
+  name?: string;
+  category?: string;
+  uptimeCheckInterval?: number;
+  metricsHistoryEnabled?: boolean;
+  restartAlertEnabled?: boolean;
+  integrations?: string[];
+  failureCountThreshold?: number;
+  timeoutMs?: number;
 }
 
 export interface FleetConfig {

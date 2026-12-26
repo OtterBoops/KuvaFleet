@@ -333,6 +333,48 @@ describe("KuvaszClient.addMonitor", () => {
   });
 });
 
+describe("KuvaszClient.updateMonitor", () => {
+  it("sends PATCH with JSON content-type and patch body", async (t) => {
+    const stub = await startStub((_req, res) => json(res, 200, { id: 42, name: "Production API" }));
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url));
+    const ok = await client.updateMonitor(42, { name: "Production API", uptimeCheckInterval: 30 }, "app");
+
+    assert.equal(ok, true);
+    assert.equal(stub.requests.length, 1);
+    const [req] = stub.requests;
+    assert.equal(req.method, "PATCH");
+    assert.equal(req.url, "/api/v2/docker-monitors/42");
+    assert.equal(req.headers["x-api-key"], "test-api-key");
+    assert.equal(req.headers["content-type"], "application/json");
+    assert.deepEqual(JSON.parse(req.body), { name: "Production API", uptimeCheckInterval: 30 });
+  });
+
+  it("returns false when the API returns a non-fatal error status", async (t) => {
+    const stub = await startStub((_req, res) => json(res, 400, { message: "invalid" }));
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url));
+    const ok = await client.updateMonitor(42, { category: "Backend" });
+
+    assert.equal(ok, false);
+  });
+
+  it("rethrows KuvaszApiError on fatal auth or read-only statuses", async (t) => {
+    for (const status of [401, 403, 405]) {
+      const stub = await startStub((_req, res) => json(res, status, { message: "denied" }));
+      t.after(stub.close);
+
+      const client = new KuvaszClient(baseConfig(stub.url));
+      await assert.rejects(
+        () => client.updateMonitor(42, { metricsHistoryEnabled: true }, "app"),
+        (err) => err instanceof KuvaszApiError && err.status === status,
+      );
+    }
+  });
+});
+
 describe("KuvaszClient.deleteMonitor", () => {
   it("deletes by id and treats 204 as success", async (t) => {
     const stub = await startStub((_req, res) => {
