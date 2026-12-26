@@ -64,6 +64,9 @@ services:
       # Optional: comma-separated ignore list (names or wildcards, default: kuvasz,kuvasz-db,kuvafleet)
       - IGNORE_CONTAINERS=kuvasz,kuvasz-db,kuvafleet,*-dev,builder-*
 
+      # Optional: comma-separated group / Compose project ignore list (names or wildcards, default: empty)
+      # - IGNORE_GROUPS=dev-*,migrations
+
       # Optional: automatically remove stale monitors when containers are destroyed or ignored (default: true)
       # - AUTO_DEREGISTER=true
 
@@ -72,6 +75,9 @@ services:
 
       # Optional: ignore Sablier on-demand sleeping containers (default: true)
       # - SKIP_SABLIER=true
+
+      # Optional: skip unmonitored containers that exited cleanly with exit code 0 (default: true)
+      # - SKIP_EXITED_CLEAN=true
 
       # Optional: sample CPU and memory usage in Kuvasz (default: false)
       # - METRICS_HISTORY_ENABLED=false

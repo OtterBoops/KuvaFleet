@@ -1,6 +1,7 @@
 export interface ContainerInfo {
   name: string;
   ignored: boolean;
+  skipIfUnmonitored?: boolean;
   groupName: string;
   customName?: string;
   interval?: number;
@@ -32,8 +33,10 @@ export interface FleetConfig {
   autoDeregister: boolean;
   defaultGroup: string;
   ignorePatterns: RegExp[];
+  ignoreGroupPatterns: RegExp[];
   skipBuildx: boolean;
   skipSablier: boolean;
+  skipExitedClean: boolean;
   metricsHistoryEnabled: boolean;
   restartAlertEnabled: boolean;
   eventsEnabled: boolean;

@@ -4,7 +4,14 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { DockerClient, DockerContainerEvent, imageRepositoryName, isBuildxContainer, parseDockerTarget } from "../src/docker.js";
+import {
+  DockerClient,
+  DockerContainerEvent,
+  imageRepositoryName,
+  isBuildxContainer,
+  isCleanExitedContainer,
+  parseDockerTarget,
+} from "../src/docker.js";
 import { FleetConfig } from "../src/types.js";
 
 const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
@@ -16,8 +23,10 @@ const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
   autoDeregister: true,
   defaultGroup: "Standalone",
   ignorePatterns: [],
+  ignoreGroupPatterns: [],
   skipBuildx: true,
   skipSablier: true,
+  skipExitedClean: true,
   metricsHistoryEnabled: false,
   restartAlertEnabled: true,
   eventsEnabled: true,
@@ -130,6 +139,24 @@ describe("isBuildxContainer", () => {
   it("detects the buildkit repository", () => {
     assert.equal(isBuildxContainer("anything", "moby/buildkit:buildx-stable-1"), true);
     assert.equal(isBuildxContainer("anything", "nginx:latest"), false);
+  });
+});
+
+describe("isCleanExitedContainer", () => {
+  it("matches exited containers with exit code 0", () => {
+    assert.equal(isCleanExitedContainer("exited", "Exited (0) 2 hours ago"), true);
+    assert.equal(isCleanExitedContainer("EXITED", "exited (0) Less than a second ago"), true);
+    assert.equal(isCleanExitedContainer("exited", "Exited (0)"), true);
+  });
+
+  it("rejects non-zero exits, other states, and missing fields", () => {
+    assert.equal(isCleanExitedContainer("exited", "Exited (1) 5 minutes ago"), false);
+    assert.equal(isCleanExitedContainer("exited", "Exited (137) 10 seconds ago"), false);
+    assert.equal(isCleanExitedContainer("exited", "Exited (01) 5 minutes ago"), false);
+    assert.equal(isCleanExitedContainer("running", "Up 2 hours"), false);
+    assert.equal(isCleanExitedContainer("running", "Exited (0) 2 hours ago"), false);
+    assert.equal(isCleanExitedContainer("exited", undefined), false);
+    assert.equal(isCleanExitedContainer(undefined, "Exited (0) 2 hours ago"), false);
   });
 });
 
@@ -253,6 +280,81 @@ describe("DockerClient.getContainers", () => {
     t.after(keeping.close);
     const kept = await keeping.client.getContainers(baseConfig({ skipBuildx: false }));
     assert.equal(kept[0].ignored, false);
+  });
+
+  it("marks clean-exited containers skipIfUnmonitored when skipExitedClean is enabled unless opted in", async (t) => {
+    const body = [
+      { Id: "a", Names: ["/db-migrate"], Image: "app:latest", State: "exited", Status: "Exited (0) 5 minutes ago", Labels: {} },
+      { Id: "b", Names: ["/crashed"], Image: "app:latest", State: "exited", Status: "Exited (1) 5 minutes ago", Labels: {} },
+      { Id: "c", Names: ["/running"], Image: "app:latest", State: "running", Status: "Up 5 minutes", Labels: {} },
+      {
+        Id: "d",
+        Names: ["/opted-in"],
+        Image: "app:latest",
+        State: "exited",
+        Status: "Exited (0) 1 minute ago",
+        Labels: { "kuvafleet.ignore": "false" },
+      },
+    ];
+
+    const skipping = await startDockerStub(body);
+    t.after(skipping.close);
+    const skipped = await skipping.client.getContainers(baseConfig({ skipExitedClean: true }));
+    assert.deepEqual(
+      skipped.map((c) => ({ name: c.name, ignored: c.ignored, skipIfUnmonitored: c.skipIfUnmonitored })),
+      [
+        { name: "db-migrate", ignored: false, skipIfUnmonitored: true },
+        { name: "crashed", ignored: false, skipIfUnmonitored: false },
+        { name: "running", ignored: false, skipIfUnmonitored: false },
+        { name: "opted-in", ignored: false, skipIfUnmonitored: false },
+      ],
+    );
+
+    const keeping = await startDockerStub(body);
+    t.after(keeping.close);
+    const kept = await keeping.client.getContainers(baseConfig({ skipExitedClean: false }));
+    assert.deepEqual(
+      kept.map((c) => c.skipIfUnmonitored),
+      [false, false, false, false],
+    );
+  });
+
+  it("marks containers ignored when IGNORE_GROUPS matches groupName or compose project unless opted in", async (t) => {
+    const stub = await startDockerStub([
+      { Id: "a", Names: ["/dev-api"], Image: "nginx:latest", Labels: { "com.docker.compose.project": "dev-stack" } },
+      {
+        Id: "b",
+        Names: ["/dev-custom-group"],
+        Image: "nginx:latest",
+        Labels: { "com.docker.compose.project": "dev-stack", "kuvafleet.group": "Backend" },
+      },
+      { Id: "c", Names: ["/labeled-group"], Image: "nginx:latest", Labels: { "kuvafleet.group": "Staging" } },
+      { Id: "d", Names: ["/prod-api"], Image: "nginx:latest", Labels: { "com.docker.compose.project": "prod" } },
+      {
+        Id: "e",
+        Names: ["/dev-opted-in"],
+        Image: "nginx:latest",
+        Labels: { "com.docker.compose.project": "dev-stack", "kuvafleet.ignore": "false" },
+      },
+      { Id: "f", Names: ["/standalone"], Image: "nginx:latest", Labels: {} },
+    ]);
+    t.after(stub.close);
+
+    const containers = await stub.client.getContainers(
+      baseConfig({ ignoreGroupPatterns: [/^dev-.*$/i, /^staging$/i], defaultGroup: "Standalone" }),
+    );
+
+    assert.deepEqual(
+      containers.map((c) => ({ name: c.name, ignored: c.ignored })),
+      [
+        { name: "dev-api", ignored: true },
+        { name: "dev-custom-group", ignored: true },
+        { name: "labeled-group", ignored: true },
+        { name: "prod-api", ignored: false },
+        { name: "dev-opted-in", ignored: false },
+        { name: "standalone", ignored: false },
+      ],
+    );
   });
 
   it("resolves groupName through the label priority chain", async (t) => {

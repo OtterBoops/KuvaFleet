@@ -90,6 +90,8 @@ interface RawDockerEvent {
 interface RawContainer {
   Names?: string[];
   Image?: string;
+  State?: string;
+  Status?: string;
   Labels?: Record<string, string>;
 }
 
@@ -103,6 +105,12 @@ export const imageRepositoryName = (image: string): string => {
 
 export const isBuildxContainer = (name: string, image: string): boolean =>
   name.startsWith("buildx_buildkit_") || (Boolean(image) && imageRepositoryName(image) === "buildkit");
+
+export const isCleanExitedContainer = (state?: string, status?: string): boolean =>
+  typeof state === "string" &&
+  state.trim().toLowerCase() === "exited" &&
+  typeof status === "string" &&
+  /^exited\s*\(0\)(?:\s|$)/i.test(status.trim());
 
 export class DockerClient {
   private readonly target: DockerTarget;
@@ -165,12 +173,23 @@ export class DockerClient {
                   ? Math.min(MAX_LABEL_INTERVAL_SEC, parsedInterval)
                   : undefined;
 
-              const groupName = labels["kuvafleet.group"]?.trim() || labels["com.docker.compose.project"]?.trim() || config.defaultGroup;
+              const composeProject = labels["com.docker.compose.project"]?.trim() || undefined;
+              const groupName = labels["kuvafleet.group"]?.trim() || composeProject || config.defaultGroup;
+              const matchesGroupPattern =
+                !explicitInclude &&
+                config.ignoreGroupPatterns.some((p) => p.test(groupName) || (composeProject !== undefined && p.test(composeProject)));
+              const skipIfUnmonitored = config.skipExitedClean && isCleanExitedContainer(item.State, item.Status) && !explicitInclude;
               const customName = labels["kuvafleet.name"]?.trim() || undefined;
 
               containers.push({
                 name,
-                ignored: explicitIgnore || (config.skipSablier && isSablier) || matchesPattern || (config.skipBuildx && isBuildx),
+                ignored:
+                  explicitIgnore ||
+                  (config.skipSablier && isSablier) ||
+                  matchesPattern ||
+                  matchesGroupPattern ||
+                  (config.skipBuildx && isBuildx),
+                skipIfUnmonitored,
                 groupName,
                 customName,
                 interval,
