@@ -22,6 +22,7 @@ const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
   syncIntervalMs: 30_000,
   autoDeregister: true,
   defaultGroup: "Standalone",
+  defaultInterval: 60,
   ignorePatterns: [],
   ignoreGroupPatterns: [],
   skipBuildx: true,
@@ -450,6 +451,101 @@ describe("DockerClient.getContainers", () => {
     assert.deepEqual(
       containers.map((c) => c.interval),
       [5, 60, 2147483, 2147483, undefined, undefined, undefined, undefined, undefined],
+    );
+  });
+
+  it("parses integrations, failure-threshold, timeout-ms, metrics, and restart-alert labels", async (t) => {
+    const stub = await startDockerStub([
+      {
+        Id: "a",
+        Names: ["/configured"],
+        Image: "nginx:latest",
+        Labels: {
+          "kuvafleet.integrations": " slack:ops , discord:alerts , slack:ops ",
+          "kuvafleet.failure-threshold": "3",
+          "kuvafleet.timeout-ms": "5000",
+          "kuvafleet.metrics": "yes",
+          "kuvafleet.restart-alert": "off",
+        },
+      },
+      {
+        Id: "b",
+        Names: ["/cleared-integrations"],
+        Image: "nginx:latest",
+        Labels: {
+          "kuvafleet.integrations": "   ",
+          "kuvafleet.metrics": "false",
+          "kuvafleet.restart-alert": "1",
+        },
+      },
+      {
+        Id: "c",
+        Names: ["/invalid-and-absent"],
+        Image: "nginx:latest",
+        Labels: {
+          "kuvafleet.failure-threshold": "0",
+          "kuvafleet.timeout-ms": "5s",
+          "kuvafleet.metrics": "maybe",
+          "kuvafleet.restart-alert": "",
+        },
+      },
+      {
+        Id: "d",
+        Names: ["/clamped"],
+        Image: "nginx:latest",
+        Labels: {
+          "kuvafleet.failure-threshold": "999999999999",
+          "kuvafleet.timeout-ms": "999999999999",
+        },
+      },
+    ]);
+    t.after(stub.close);
+
+    const containers = await stub.client.getContainers(baseConfig());
+
+    assert.deepEqual(
+      containers.map((c) => ({
+        name: c.name,
+        integrations: c.integrations,
+        failureCountThreshold: c.failureCountThreshold,
+        timeoutMs: c.timeoutMs,
+        metricsHistoryEnabled: c.metricsHistoryEnabled,
+        restartAlertEnabled: c.restartAlertEnabled,
+      })),
+      [
+        {
+          name: "configured",
+          integrations: ["slack:ops", "discord:alerts"],
+          failureCountThreshold: 3,
+          timeoutMs: 5000,
+          metricsHistoryEnabled: true,
+          restartAlertEnabled: false,
+        },
+        {
+          name: "cleared-integrations",
+          integrations: [],
+          failureCountThreshold: undefined,
+          timeoutMs: undefined,
+          metricsHistoryEnabled: false,
+          restartAlertEnabled: true,
+        },
+        {
+          name: "invalid-and-absent",
+          integrations: undefined,
+          failureCountThreshold: undefined,
+          timeoutMs: undefined,
+          metricsHistoryEnabled: undefined,
+          restartAlertEnabled: undefined,
+        },
+        {
+          name: "clamped",
+          integrations: undefined,
+          failureCountThreshold: 2_147_483_647,
+          timeoutMs: 2_147_483_647,
+          metricsHistoryEnabled: undefined,
+          restartAlertEnabled: undefined,
+        },
+      ],
     );
   });
 

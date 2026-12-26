@@ -5,6 +5,11 @@ export interface ContainerInfo {
   groupName: string;
   customName?: string;
   interval?: number;
+  integrations?: string[];
+  failureCountThreshold?: number;
+  timeoutMs?: number;
+  metricsHistoryEnabled?: boolean;
+  restartAlertEnabled?: boolean;
 }
 
 export interface KuvaszDockerHost {
@@ -21,6 +26,11 @@ export interface KuvaszDockerMonitor {
   container: string;
   category?: string | null;
   uptimeCheckInterval?: number;
+  metricsHistoryEnabled?: boolean;
+  restartAlertEnabled?: boolean;
+  integrations?: string[];
+  failureCountThreshold?: number;
+  timeoutMs?: number;
   metaValues?: Record<string, string>;
 }
 
@@ -32,6 +42,10 @@ export interface FleetConfig {
   syncIntervalMs: number;
   autoDeregister: boolean;
   defaultGroup: string;
+  defaultInterval: number;
+  defaultIntegrations?: string[];
+  failureCountThreshold?: number;
+  timeoutMs?: number;
   ignorePatterns: RegExp[];
   ignoreGroupPatterns: RegExp[];
   skipBuildx: boolean;

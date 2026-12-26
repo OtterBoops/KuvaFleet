@@ -1,10 +1,12 @@
 import http from "node:http";
+import { parseIntegrationsList, parseOptionalFlag } from "./config.js";
 import { ContainerInfo, FleetConfig } from "./types.js";
 
 const MIN_LABEL_INTERVAL_SEC = 5;
 const MAX_LABEL_INTERVAL_SEC = 2_147_483;
 const DEFAULT_TCP_PORT = 2375;
 const DEFAULT_HTTP_PORT = 80;
+const MAX_INT32 = 2_147_483_647;
 const DEFAULT_EVENT_INITIAL_DELAY_MS = 1000;
 const DEFAULT_EVENT_MAX_DELAY_MS = 30_000;
 const DEFAULT_EVENT_STABLE_RESET_MS = 10_000;
@@ -173,6 +175,23 @@ export class DockerClient {
                   ? Math.min(MAX_LABEL_INTERVAL_SEC, parsedInterval)
                   : undefined;
 
+              const rawIntegrations = labels["kuvafleet.integrations"];
+              const integrations = rawIntegrations !== undefined ? parseIntegrationsList(rawIntegrations) : undefined;
+
+              const rawFailureThreshold = labels["kuvafleet.failure-threshold"]?.trim();
+              const parsedFailureThreshold = rawFailureThreshold && /^\d+$/.test(rawFailureThreshold) ? Number(rawFailureThreshold) : NaN;
+              const failureCountThreshold =
+                Number.isFinite(parsedFailureThreshold) && parsedFailureThreshold >= 1
+                  ? Math.min(MAX_INT32, parsedFailureThreshold)
+                  : undefined;
+
+              const rawTimeoutMs = labels["kuvafleet.timeout-ms"]?.trim();
+              const parsedTimeoutMs = rawTimeoutMs && /^\d+$/.test(rawTimeoutMs) ? Number(rawTimeoutMs) : NaN;
+              const timeoutMs = Number.isFinite(parsedTimeoutMs) && parsedTimeoutMs >= 1 ? Math.min(MAX_INT32, parsedTimeoutMs) : undefined;
+
+              const metricsHistoryEnabled = parseOptionalFlag(labels["kuvafleet.metrics"]);
+              const restartAlertEnabled = parseOptionalFlag(labels["kuvafleet.restart-alert"]);
+
               const composeProject = labels["com.docker.compose.project"]?.trim() || undefined;
               const groupName = labels["kuvafleet.group"]?.trim() || composeProject || config.defaultGroup;
               const matchesGroupPattern =
@@ -193,6 +212,11 @@ export class DockerClient {
                 groupName,
                 customName,
                 interval,
+                integrations,
+                failureCountThreshold,
+                timeoutMs,
+                metricsHistoryEnabled,
+                restartAlertEnabled,
               });
             }
 

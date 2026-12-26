@@ -14,9 +14,27 @@ export interface MonitorPayloadInput {
   interval?: number;
   metricsHistoryEnabled: boolean;
   restartAlertEnabled: boolean;
+  integrations?: string[];
+  failureCountThreshold?: number;
+  timeoutMs?: number;
 }
 
-export const buildMonitorPayload = (input: MonitorPayloadInput) => ({
+export interface MonitorPayload {
+  name: string;
+  dockerHost: string;
+  container: string;
+  category: string;
+  uptimeCheckInterval: number;
+  enabled: true;
+  metricsHistoryEnabled: boolean;
+  restartAlertEnabled: boolean;
+  integrations?: string[];
+  failureCountThreshold?: number;
+  timeoutMs?: number;
+  metaValues: { managedBy: string };
+}
+
+export const buildMonitorPayload = (input: MonitorPayloadInput): MonitorPayload => ({
   name: input.displayName || input.container,
   dockerHost: input.dockerHost,
   container: input.container,
@@ -25,6 +43,9 @@ export const buildMonitorPayload = (input: MonitorPayloadInput) => ({
   enabled: true,
   metricsHistoryEnabled: input.metricsHistoryEnabled,
   restartAlertEnabled: input.restartAlertEnabled,
+  ...(input.integrations !== undefined ? { integrations: input.integrations } : {}),
+  ...(input.failureCountThreshold !== undefined ? { failureCountThreshold: Math.max(1, input.failureCountThreshold) } : {}),
+  ...(input.timeoutMs !== undefined ? { timeoutMs: Math.max(1, input.timeoutMs) } : {}),
   metaValues: { managedBy: MANAGED_BY_VALUE },
 });
 
@@ -96,9 +117,12 @@ export class KuvaszClient {
       displayName: container.customName,
       dockerHost: this.config.kuvaszDockerHost,
       category: container.groupName,
-      interval: container.interval,
-      metricsHistoryEnabled: this.config.metricsHistoryEnabled,
-      restartAlertEnabled: this.config.restartAlertEnabled,
+      interval: container.interval ?? this.config.defaultInterval,
+      metricsHistoryEnabled: container.metricsHistoryEnabled ?? this.config.metricsHistoryEnabled,
+      restartAlertEnabled: container.restartAlertEnabled ?? this.config.restartAlertEnabled,
+      integrations: container.integrations ?? this.config.defaultIntegrations,
+      failureCountThreshold: container.failureCountThreshold ?? this.config.failureCountThreshold,
+      timeoutMs: container.timeoutMs ?? this.config.timeoutMs,
     });
 
     try {

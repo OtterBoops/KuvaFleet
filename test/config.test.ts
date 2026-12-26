@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { loadConfig, parseEventDebounceMs, parseFlag, parseIgnoreGroups, parseIgnoreList, parseIntervalSec } from "../src/config.js";
+import {
+  loadConfig,
+  parseDefaultIntegrations,
+  parseDefaultIntervalSec,
+  parseEventDebounceMs,
+  parseFlag,
+  parseIgnoreGroups,
+  parseIgnoreList,
+  parseIntegrationsList,
+  parseIntervalSec,
+  parseOptionalFlag,
+  parseOptionalPositiveInt,
+} from "../src/config.js";
 
 describe("parseIgnoreList", () => {
   it("falls back to the kuvasz,kuvasz-db,kuvafleet defaults when unset", () => {
@@ -129,6 +141,81 @@ describe("parseIntervalSec", () => {
   });
 });
 
+describe("parseDefaultIntervalSec", () => {
+  it("returns the raw value when in range", () => {
+    assert.equal(parseDefaultIntervalSec("5"), 5);
+    assert.equal(parseDefaultIntervalSec("120"), 120);
+    assert.equal(parseDefaultIntervalSec("  90  "), 90);
+  });
+
+  it("falls back to 60 for unset, blank, zero, negative, or non-numeric input", () => {
+    assert.equal(parseDefaultIntervalSec(undefined), 60);
+    assert.equal(parseDefaultIntervalSec(""), 60);
+    assert.equal(parseDefaultIntervalSec("   "), 60);
+    assert.equal(parseDefaultIntervalSec("0"), 60);
+    assert.equal(parseDefaultIntervalSec("-5"), 60);
+    assert.equal(parseDefaultIntervalSec("2m"), 60);
+    assert.equal(parseDefaultIntervalSec("abc"), 60);
+  });
+
+  it("clamps to [5, 2147483]", () => {
+    assert.equal(parseDefaultIntervalSec("1"), 5);
+    assert.equal(parseDefaultIntervalSec("4"), 5);
+    assert.equal(parseDefaultIntervalSec("3000000"), 2_147_483);
+  });
+});
+
+describe("parseIntegrationsList and parseDefaultIntegrations", () => {
+  it("splits, trims, drops empties, and deduplicates preserving order", () => {
+    assert.deepEqual(parseIntegrationsList(" slack:ops , discord:alerts , , slack:ops "), ["slack:ops", "discord:alerts"]);
+    assert.deepEqual(parseIntegrationsList(""), []);
+    assert.deepEqual(parseIntegrationsList(" ,  , "), []);
+  });
+
+  it("returns undefined for unset or empty DEFAULT_INTEGRATIONS", () => {
+    assert.equal(parseDefaultIntegrations(undefined), undefined);
+    assert.equal(parseDefaultIntegrations(""), undefined);
+    assert.equal(parseDefaultIntegrations("  ,  "), undefined);
+    assert.deepEqual(parseDefaultIntegrations("slack:ops, email:oncall"), ["slack:ops", "email:oncall"]);
+  });
+});
+
+describe("parseOptionalPositiveInt", () => {
+  it("returns undefined for unset, blank, zero, negative, or non-numeric input", () => {
+    assert.equal(parseOptionalPositiveInt("X", undefined), undefined);
+    assert.equal(parseOptionalPositiveInt("X", ""), undefined);
+    assert.equal(parseOptionalPositiveInt("X", "   "), undefined);
+    assert.equal(parseOptionalPositiveInt("X", "0"), undefined);
+    assert.equal(parseOptionalPositiveInt("X", "-1"), undefined);
+    assert.equal(parseOptionalPositiveInt("X", "1.5"), undefined);
+    assert.equal(parseOptionalPositiveInt("X", "5s"), undefined);
+    assert.equal(parseOptionalPositiveInt("X", "abc"), undefined);
+  });
+
+  it("parses positive integers and clamps to 2147483647", () => {
+    assert.equal(parseOptionalPositiveInt("X", "1"), 1);
+    assert.equal(parseOptionalPositiveInt("X", "  5000  "), 5000);
+    assert.equal(parseOptionalPositiveInt("X", "2147483647"), 2_147_483_647);
+    assert.equal(parseOptionalPositiveInt("X", "999999999999999"), 2_147_483_647);
+  });
+});
+
+describe("parseOptionalFlag", () => {
+  it("parses truthy and falsey tokens and returns undefined otherwise", () => {
+    assert.equal(parseOptionalFlag("true"), true);
+    assert.equal(parseOptionalFlag(" YES "), true);
+    assert.equal(parseOptionalFlag("1"), true);
+    assert.equal(parseOptionalFlag("on"), true);
+    assert.equal(parseOptionalFlag("false"), false);
+    assert.equal(parseOptionalFlag(" NO "), false);
+    assert.equal(parseOptionalFlag("0"), false);
+    assert.equal(parseOptionalFlag("off"), false);
+    assert.equal(parseOptionalFlag(undefined), undefined);
+    assert.equal(parseOptionalFlag(""), undefined);
+    assert.equal(parseOptionalFlag("maybe"), undefined);
+  });
+});
+
 describe("parseEventDebounceMs", () => {
   it("returns the raw value when in range", () => {
     assert.equal(parseEventDebounceMs("100"), 100);
@@ -201,6 +288,10 @@ describe("loadConfig", () => {
     assert.equal(config.kuvaszDockerHost, "homelab");
     assert.equal(config.dockerSocket, "/custom/docker.sock");
     assert.equal(config.defaultGroup, "Infra");
+    assert.equal(config.defaultInterval, 60);
+    assert.equal(config.defaultIntegrations, undefined);
+    assert.equal(config.failureCountThreshold, undefined);
+    assert.equal(config.timeoutMs, undefined);
     assert.equal(config.syncIntervalMs, 30_000);
     assert.equal(config.autoDeregister, true);
     assert.deepEqual(config.ignoreGroupPatterns, []);
@@ -218,6 +309,10 @@ describe("loadConfig", () => {
       KUVASZ_API_KEY: "secret-key-123456",
       DOCKER_SOCKET: "   ",
       DEFAULT_GROUP: "   ",
+      DEFAULT_INTERVAL: "120",
+      DEFAULT_INTEGRATIONS: "slack:ops, discord:alerts",
+      FAILURE_COUNT_THRESHOLD: "3",
+      TIMEOUT_MS: "5000",
       SYNC_INTERVAL: "15",
       AUTO_DEREGISTER: "false",
       IGNORE_GROUPS: "dev-*, staging",
@@ -230,6 +325,10 @@ describe("loadConfig", () => {
 
     assert.equal(config.dockerSocket, "/var/run/docker.sock");
     assert.equal(config.defaultGroup, "Standalone");
+    assert.equal(config.defaultInterval, 120);
+    assert.deepEqual(config.defaultIntegrations, ["slack:ops", "discord:alerts"]);
+    assert.equal(config.failureCountThreshold, 3);
+    assert.equal(config.timeoutMs, 5000);
     assert.equal(config.syncIntervalMs, 15_000);
     assert.equal(config.autoDeregister, false);
     assert.deepEqual(

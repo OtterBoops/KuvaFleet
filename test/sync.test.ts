@@ -13,6 +13,7 @@ const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
   syncIntervalMs: 30_000,
   autoDeregister: true,
   defaultGroup: "Standalone",
+  defaultInterval: 60,
   ignorePatterns: [],
   ignoreGroupPatterns: [],
   skipBuildx: true,
