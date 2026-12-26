@@ -9,7 +9,7 @@ Adding monitor entries to Kuvasz for every single service across dozens of compo
 ## What it does
 
 - **Zero-touch discovery:** Watches the Docker `/events` stream (`start`, `die`, `destroy`) for debounced instant syncs and polls `/containers/json?all=1` on `SYNC_INTERVAL` as a safety net, creating native Kuvasz Docker monitors via `POST /api/v2/docker-monitors`.
-- **Category grouping:** Sets each monitor's `category` from the Compose project (`com.docker.compose.project`), the `kuvafleet.group` label, or `DEFAULT_GROUP`.
+- **Category grouping:** Sets each monitor's `category` from the `kuvafleet.group` label, falling back to the Compose project (`com.docker.compose.project`), then `DEFAULT_GROUP`.
 - **Opt-out filtering:** Exclude temp or internal containers with wildcard environment variables or a single label.
 - **Lightweight:** Single small container, zero runtime dependencies, uses Node's built-in `fetch`.
 
