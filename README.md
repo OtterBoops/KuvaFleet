@@ -106,8 +106,8 @@ Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `SKIP_EXITE
 ### Deregistration
 
 - **Stopped / crashing containers:** KuvaFleet keeps them monitored so Kuvasz can flag them as **DOWN** and send alerts. Unmonitored one-shot containers that have already exited cleanly (`Exited (0)`) are skipped when `SKIP_EXITED_CLEAN=true`, unless opted in with `kuvafleet.ignore: "false"`.
-- **Destroyed containers (`docker rm`):** KuvaFleet automatically deletes their monitors from Kuvasz on the next sync.
-- **Ignored containers:** Adding `kuvafleet.ignore: "true"` purges the monitor from Kuvasz.
+- **Destroyed containers (`docker rm`):** When `AUTO_DEREGISTER=true` (the default), KuvaFleet automatically deletes their monitors from Kuvasz on the next sync.
+- **Ignored containers:** When `AUTO_DEREGISTER=true` (the default), adding `kuvafleet.ignore: "true"` purges the monitor from Kuvasz.
 - **Ownership:** KuvaFleet deletes only monitors created by KuvaFleet, which carry `metaValues.managedBy: "kuvafleet"`. Monitors you created by hand in Kuvasz are never deleted, even for containers that are gone, stopped or ignored.
 - **Read-only monitors:** If Kuvasz manages monitors through its YAML configuration file, the REST API is read-only (HTTP 405). KuvaFleet cannot create or delete monitors in that mode.
 
