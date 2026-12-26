@@ -80,7 +80,8 @@ KuvaFleet needs to read the Docker socket itself to discover containers, while K
 | `KUVASZ_URL` | `http://kuvasz:8080` | URL of the Kuvasz instance |
 | `KUVASZ_API_KEY` | *(required)* | Kuvasz API key, sent as the `X-API-KEY` header. Set as `ADMIN_API_KEY` in Kuvasz, at least 16 characters |
 | `KUVASZ_DOCKER_HOST` | `local` | Name of the Docker host configured in Kuvasz's `docker-hosts` YAML section. Must exist in Kuvasz or KuvaFleet exits at startup |
-| `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker socket KuvaFleet reads to discover containers |
+| `DOCKER_HOST` | *(unset)* | Docker daemon endpoint (`unix:///var/run/docker.sock`, `tcp://host:port`, `http://host:port`, or a socket path). Takes precedence over `DOCKER_SOCKET` |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker socket path or endpoint URL (`unix://`, `tcp://`, `http://`) KuvaFleet reads to discover containers when `DOCKER_HOST` is unset |
 | `SYNC_INTERVAL` | `30` | Periodic reconcile safety-net frequency in seconds (minimum 5) |
 | `EVENTS_ENABLED` | `true` | Watch Docker `/events` (`start`, `die`, `destroy`) to trigger debounced instant syncs |
 | `EVENT_DEBOUNCE_MS` | `2000` | Trailing debounce window in milliseconds for Docker event bursts (clamped to 100..60000) |

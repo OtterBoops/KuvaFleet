@@ -82,7 +82,10 @@ services:
       # Optional: category for containers without a compose project or kuvafleet.group label (default: Standalone)
       # - DEFAULT_GROUP=Standalone
 
-      # Optional: Docker socket path inside this container (default: /var/run/docker.sock)
+      # Optional: Docker daemon endpoint (default: /var/run/docker.sock).
+      # Supports Unix socket paths, unix:///var/run/docker.sock, tcp://host:port, or http://host:port (e.g. docker-socket-proxy).
+      # DOCKER_HOST takes precedence over DOCKER_SOCKET when both are set.
+      # - DOCKER_HOST=tcp://docker-socket-proxy:2375
       # - DOCKER_SOCKET=/var/run/docker.sock
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro

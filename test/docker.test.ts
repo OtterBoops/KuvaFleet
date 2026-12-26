@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { DockerClient, DockerContainerEvent, imageRepositoryName, isBuildxContainer } from "../src/docker.js";
+import { DockerClient, DockerContainerEvent, imageRepositoryName, isBuildxContainer, parseDockerTarget } from "../src/docker.js";
 import { FleetConfig } from "../src/types.js";
 
 const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
@@ -78,6 +78,38 @@ const startChunkedDockerStub = async (
   };
   return { client: new DockerClient(socketPath), requestUrls, close };
 };
+
+describe("parseDockerTarget", () => {
+  it("parses plain socket paths and Windows named pipes", () => {
+    assert.deepEqual(parseDockerTarget("/var/run/docker.sock"), { socketPath: "/var/run/docker.sock" });
+    assert.deepEqual(parseDockerTarget("  /custom/docker.sock  "), { socketPath: "/custom/docker.sock" });
+    assert.deepEqual(parseDockerTarget("\\\\.\\pipe\\docker_engine"), { socketPath: "\\\\.\\pipe\\docker_engine" });
+  });
+
+  it("parses unix:// URLs into socketPath", () => {
+    assert.deepEqual(parseDockerTarget("unix:///var/run/docker.sock"), { socketPath: "/var/run/docker.sock" });
+    assert.deepEqual(parseDockerTarget("unix:///tmp/my%20docker.sock"), { socketPath: "/tmp/my docker.sock" });
+  });
+
+  it("parses tcp:// and http:// URLs into hostname and port", () => {
+    assert.deepEqual(parseDockerTarget("tcp://docker-socket-proxy:2375"), { hostname: "docker-socket-proxy", port: 2375 });
+    assert.deepEqual(parseDockerTarget("tcp://docker-socket-proxy"), { hostname: "docker-socket-proxy", port: 2375 });
+    assert.deepEqual(parseDockerTarget("tcp://[::1]:2375"), { hostname: "::1", port: 2375 });
+    assert.deepEqual(parseDockerTarget("http://127.0.0.1:2375/"), { hostname: "127.0.0.1", port: 2375 });
+    assert.deepEqual(parseDockerTarget("http://docker-socket-proxy"), { hostname: "docker-socket-proxy", port: 80 });
+    assert.deepEqual(parseDockerTarget("http://localhost:80"), { hostname: "localhost", port: 80 });
+  });
+
+  it("rejects empty, malformed, or unsupported endpoints", () => {
+    assert.throws(() => parseDockerTarget("   "), /must not be empty/);
+    assert.throws(() => parseDockerTarget("https://docker-socket-proxy:2376"), /Unsupported Docker endpoint scheme/);
+    assert.throws(() => parseDockerTarget("ssh://user@host"), /Unsupported Docker endpoint scheme/);
+    assert.throws(() => parseDockerTarget("unix://var/run/docker.sock"), /expected unix:\/\/\/path\/to\/docker\.sock/);
+    assert.throws(() => parseDockerTarget("unix:///"), /missing socket path/);
+    assert.throws(() => parseDockerTarget("tcp://"), /missing hostname/);
+    assert.throws(() => parseDockerTarget("http://:2375"), /Invalid Docker endpoint URL/);
+  });
+});
 
 describe("imageRepositoryName", () => {
   it("strips registry, tag and digest", () => {
@@ -335,6 +367,50 @@ describe("DockerClient.getContainers", () => {
 
     await assert.rejects(() => stub.client.getContainers(baseConfig()), /Docker API HTTP 500/);
   });
+
+  it("requests containers over tcp:// and http:// endpoints", async (t) => {
+    const requestUrls: string[] = [];
+    const server = http.createServer((req, res) => {
+      requestUrls.push(req.url || "");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify([{ Id: "t1", Names: ["/proxied-app"], Image: "nginx:latest", Labels: {} }]));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+
+    const tcpContainers = await new DockerClient(`tcp://127.0.0.1:${address.port}`).getContainers(baseConfig());
+    const httpContainers = await new DockerClient(`http://127.0.0.1:${address.port}`).getContainers(baseConfig());
+
+    assert.deepEqual(requestUrls, ["/containers/json?all=1", "/containers/json?all=1"]);
+    assert.equal(tcpContainers[0].name, "proxied-app");
+    assert.equal(httpContainers[0].name, "proxied-app");
+  });
+
+  if (process.platform !== "win32") {
+    it("requests containers over a unix:// URL", async (t) => {
+      const socketPath = makeTestSocketPath();
+      const server = http.createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify([{ Id: "u1", Names: ["/unix-url-app"], Image: "nginx:latest", Labels: {} }]));
+      });
+      await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+      t.after(async () => {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await cleanupSocketPath(socketPath);
+      });
+
+      const containers = await new DockerClient(`unix://${socketPath}`).getContainers(baseConfig());
+      assert.equal(containers.length, 1);
+      assert.equal(containers[0].name, "unix-url-app");
+    });
+  }
 });
 
 describe("DockerClient.watchContainerEvents", () => {
@@ -394,9 +470,7 @@ describe("DockerClient.watchContainerEvents", () => {
 
     await waitFor(() => received.length === 2);
 
-    const expectedFilter = encodeURIComponent(
-      JSON.stringify({ type: ["container"], event: ["start", "die", "destroy"] }),
-    );
+    const expectedFilter = encodeURIComponent(JSON.stringify({ type: ["container"], event: ["start", "die", "destroy"] }));
     assert.equal(requestUrls[0], `/events?filters=${expectedFilter}`);
     assert.deepEqual(received, [
       { status: "start", id: "abc123", name, time: 1700000001 },
@@ -474,5 +548,42 @@ describe("DockerClient.watchContainerEvents", () => {
     watcher.stop();
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(connections, 1);
+  });
+
+  it("streams container events over tcp:// and http:// endpoints", async (t) => {
+    const received: DockerContainerEvent[] = [];
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write(`${JSON.stringify({ status: "start", id: "tcp1", Actor: { Attributes: { name: "/proxy-ev" } } })}\n`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+
+    const tcpWatcher = new DockerClient(`tcp://127.0.0.1:${address.port}`).watchContainerEvents((ev) => received.push(ev), {
+      initialDelayMs: 20,
+      maxDelayMs: 100,
+      stableResetMs: 500,
+    });
+    const httpWatcher = new DockerClient(`http://127.0.0.1:${address.port}`).watchContainerEvents((ev) => received.push(ev), {
+      initialDelayMs: 20,
+      maxDelayMs: 100,
+      stableResetMs: 500,
+    });
+
+    t.after(async () => {
+      tcpWatcher.stop();
+      httpWatcher.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    await waitFor(() => received.length === 2);
+
+    assert.deepEqual(received, [
+      { status: "start", id: "tcp1", name: "proxy-ev", time: undefined },
+      { status: "start", id: "tcp1", name: "proxy-ev", time: undefined },
+    ]);
   });
 });
