@@ -13,11 +13,11 @@ const FALSE_FLAGS = ["false", "0", "no", "off"];
 const TRUE_FLAGS = ["true", "1", "yes", "on"];
 const DEFAULT_IGNORE_LIST = ["kuvasz", "kuvasz-db", "kuvafleet"];
 
-export const parseIgnoreList = (raw: string | undefined): RegExp[] => {
+export const parseWildcardList = (raw: string | undefined, defaults: string[] = []): RegExp[] => {
   // Only an unset variable falls back to the defaults: an empty value means "ignore nothing".
   const list =
     raw === undefined
-      ? DEFAULT_IGNORE_LIST
+      ? defaults
       : raw
           .split(",")
           .map((s) => s.trim())
@@ -27,6 +27,10 @@ export const parseIgnoreList = (raw: string | undefined): RegExp[] => {
     return new RegExp(`^${escaped}$`, "i");
   });
 };
+
+export const parseIgnoreList = (raw: string | undefined): RegExp[] => parseWildcardList(raw, DEFAULT_IGNORE_LIST);
+
+export const parseIgnoreGroups = (raw: string | undefined): RegExp[] => parseWildcardList(raw);
 
 export const parseIntervalSec = (raw: string | undefined): number => {
   const trimmed = raw?.trim();
@@ -95,8 +99,10 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): FleetConfig =>
     autoDeregister: parseFlag("AUTO_DEREGISTER", env.AUTO_DEREGISTER, true),
     defaultGroup: env.DEFAULT_GROUP?.trim() || "Standalone",
     ignorePatterns: parseIgnoreList(env.IGNORE_CONTAINERS),
+    ignoreGroupPatterns: parseIgnoreGroups(env.IGNORE_GROUPS),
     skipBuildx: parseFlag("SKIP_BUILDX", env.SKIP_BUILDX, true),
     skipSablier: parseFlag("SKIP_SABLIER", env.SKIP_SABLIER, true),
+    skipExitedClean: parseFlag("SKIP_EXITED_CLEAN", env.SKIP_EXITED_CLEAN, true),
     metricsHistoryEnabled: parseFlag("METRICS_HISTORY_ENABLED", env.METRICS_HISTORY_ENABLED, false),
     restartAlertEnabled: parseFlag("RESTART_ALERT_ENABLED", env.RESTART_ALERT_ENABLED, true),
     eventsEnabled: parseFlag("EVENTS_ENABLED", env.EVENTS_ENABLED, true),

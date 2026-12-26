@@ -88,18 +88,20 @@ KuvaFleet needs to read the Docker socket itself to discover containers, while K
 | `AUTO_DEREGISTER` | `true` | Delete stale monitors when containers are destroyed or ignored |
 | `DEFAULT_GROUP` | `Standalone` | Category for containers without a compose project or `kuvafleet.group` label |
 | `IGNORE_CONTAINERS` | `kuvasz,kuvasz-db,kuvafleet` | Comma-separated names or wildcards (`*-dev,builder-*`). Unset keeps the default; an empty value ignores nothing |
+| `IGNORE_GROUPS` | *(empty)* | Comma-separated group/Compose project names or wildcards (`dev-*,staging`) matched against resolved `groupName` or `com.docker.compose.project`; set `kuvafleet.ignore: "false"` on a container to monitor it anyway |
 | `SKIP_BUILDX` | `true` | Ignore Docker Buildx / BuildKit builders |
 | `SKIP_SABLIER` | `true` | Ignore Sablier on-demand sleeping containers (`sablier.enable: "true"`); set `kuvafleet.ignore: "false"` on a container to monitor it anyway |
+| `SKIP_EXITED_CLEAN` | `true` | Skip unmonitored containers in `exited` state with exit code `0` (such as one-shot init/migration containers); already-monitored containers remain monitored and `kuvafleet.ignore: "false"` opts a container in |
 | `METRICS_HISTORY_ENABLED` | `false` | Sets Kuvasz monitor `metricsHistoryEnabled` (CPU and memory sampling) |
 | `RESTART_ALERT_ENABLED` | `true` | Sets Kuvasz monitor `restartAlertEnabled` |
 
-Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`, `EVENTS_ENABLED`) accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, case-insensitively. Blank values silently use the default; any other non-empty value logs a warning and falls back to the default. `SYNC_INTERVAL` must be a whole number of seconds: values that are not entirely digits (for example `2m` or `10min`) log a warning and fall back to `30`, values below 5 are raised to 5, and values above 2147483 are lowered to 2147483. `EVENT_DEBOUNCE_MS` must be a whole number of milliseconds: invalid values fall back to `2000`, and out-of-range values are clamped to `100`..`60000`. The `kuvafleet.interval` label takes a whole number of seconds, is capped at 2147483, and is ignored when it is below 5 or not entirely digits.
+Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `SKIP_EXITED_CLEAN`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`, `EVENTS_ENABLED`) accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, case-insensitively. Blank values silently use the default; any other non-empty value logs a warning and falls back to the default. `SYNC_INTERVAL` must be a whole number of seconds: values that are not entirely digits (for example `2m` or `10min`) log a warning and fall back to `30`, values below 5 are raised to 5, and values above 2147483 are lowered to 2147483. `EVENT_DEBOUNCE_MS` must be a whole number of milliseconds: invalid values fall back to `2000`, and out-of-range values are clamped to `100`..`60000`. The `kuvafleet.interval` label takes a whole number of seconds, is capped at 2147483, and is ignored when it is below 5 or not entirely digits.
 
 ---
 
 ### Deregistration
 
-- **Stopped / crashing containers:** KuvaFleet keeps them monitored so Kuvasz can flag them as **DOWN** and send alerts.
+- **Stopped / crashing containers:** KuvaFleet keeps them monitored so Kuvasz can flag them as **DOWN** and send alerts. Unmonitored one-shot containers that have already exited cleanly (`Exited (0)`) are skipped when `SKIP_EXITED_CLEAN=true`, unless opted in with `kuvafleet.ignore: "false"`.
 - **Destroyed containers (`docker rm`):** KuvaFleet automatically deletes their monitors from Kuvasz on the next sync.
 - **Ignored containers:** Adding `kuvafleet.ignore: "true"` purges the monitor from Kuvasz.
 - **Ownership:** KuvaFleet deletes only monitors created by KuvaFleet, which carry `metaValues.managedBy: "kuvafleet"`. Monitors you created by hand in Kuvasz are never deleted, even for containers that are gone, stopped or ignored.
@@ -119,7 +121,7 @@ services:
       # Ignore this container completely
       kuvafleet.ignore: "true"
 
-      # Force-monitor a container (for example, overriding SKIP_SABLIER=true)
+      # Force-monitor a container (for example, overriding SKIP_SABLIER=true, SKIP_EXITED_CLEAN=true, or IGNORE_GROUPS)
       kuvafleet.ignore: "false"
 
       # Override the display name in Kuvasz

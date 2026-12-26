@@ -14,8 +14,10 @@ const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
   autoDeregister: true,
   defaultGroup: "Standalone",
   ignorePatterns: [],
+  ignoreGroupPatterns: [],
   skipBuildx: true,
   skipSablier: true,
+  skipExitedClean: true,
   metricsHistoryEnabled: false,
   restartAlertEnabled: true,
   eventsEnabled: true,
@@ -23,10 +25,11 @@ const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
   ...overrides,
 });
 
-const container = (name: string, ignored = false): ContainerInfo => ({
+const container = (name: string, ignored = false, extra: Partial<ContainerInfo> = {}): ContainerInfo => ({
   name,
   ignored,
   groupName: "Standalone",
+  ...extra,
 });
 
 const managedMonitor = (id: number, name: string): KuvaszDockerMonitor => ({
@@ -256,6 +259,39 @@ describe("createSyncFleet", () => {
     await syncFleet();
 
     assert.deepEqual(added, ["dup"]);
+  });
+
+  it("skips unmonitored clean-exited containers while keeping already-monitored ones", async () => {
+    const events: string[] = [];
+    const docker: DockerSource = {
+      async getContainers() {
+        return [
+          container("one-shot-init", false, { skipIfUnmonitored: true }),
+          container("stopped-service", false, { skipIfUnmonitored: true }),
+          container("ignored-exited", true, { skipIfUnmonitored: true }),
+          container("crashed-service", false, { skipIfUnmonitored: false }),
+        ];
+      },
+    };
+    const kuvasz: KuvaszTarget = {
+      async verifyDockerHost() {},
+      async getMonitors() {
+        return [managedMonitor(1, "stopped-service"), managedMonitor(2, "ignored-exited")];
+      },
+      async deleteMonitor(id, name) {
+        events.push(`delete:${id}:${name}`);
+        return true;
+      },
+      async addMonitor(c) {
+        events.push(`add:${c.name}`);
+        return 100;
+      },
+    };
+
+    const { syncFleet } = createSyncFleet(baseConfig(), docker, kuvasz);
+    await syncFleet();
+
+    assert.deepEqual(events, ["delete:2:ignored-exited", "add:crashed-service"]);
   });
 });
 

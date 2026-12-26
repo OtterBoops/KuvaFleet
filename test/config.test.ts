@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { loadConfig, parseEventDebounceMs, parseFlag, parseIgnoreList, parseIntervalSec } from "../src/config.js";
+import { loadConfig, parseEventDebounceMs, parseFlag, parseIgnoreGroups, parseIgnoreList, parseIntervalSec } from "../src/config.js";
 
 describe("parseIgnoreList", () => {
   it("falls back to the kuvasz,kuvasz-db,kuvafleet defaults when unset", () => {
@@ -60,6 +60,26 @@ describe("parseIgnoreList", () => {
     const [pattern] = parseIgnoreList("*");
     assert.ok(pattern.test("anything"));
     assert.ok(pattern.test(""));
+  });
+});
+
+describe("parseIgnoreGroups", () => {
+  it("returns an empty list when unset, empty, or whitespace-only", () => {
+    assert.deepEqual(parseIgnoreGroups(undefined), []);
+    assert.deepEqual(parseIgnoreGroups(""), []);
+    assert.deepEqual(parseIgnoreGroups("   "), []);
+  });
+
+  it("parses comma-separated wildcards case-insensitively and escapes regex metacharacters", () => {
+    const patterns = parseIgnoreGroups(" dev-* , my.project ");
+    assert.deepEqual(
+      patterns.map((p) => p.source),
+      ["^dev-.*$", "^my\\.project$"],
+    );
+    assert.ok(patterns[0].test("DEV-stack"));
+    assert.ok(!patterns[0].test("stack-dev"));
+    assert.ok(patterns[1].test("My.Project"));
+    assert.ok(!patterns[1].test("myXproject"));
   });
 });
 
@@ -183,8 +203,10 @@ describe("loadConfig", () => {
     assert.equal(config.defaultGroup, "Infra");
     assert.equal(config.syncIntervalMs, 30_000);
     assert.equal(config.autoDeregister, true);
+    assert.deepEqual(config.ignoreGroupPatterns, []);
     assert.equal(config.skipBuildx, true);
     assert.equal(config.skipSablier, true);
+    assert.equal(config.skipExitedClean, true);
     assert.equal(config.metricsHistoryEnabled, false);
     assert.equal(config.restartAlertEnabled, true);
     assert.equal(config.eventsEnabled, true);
@@ -198,6 +220,8 @@ describe("loadConfig", () => {
       DEFAULT_GROUP: "   ",
       SYNC_INTERVAL: "15",
       AUTO_DEREGISTER: "false",
+      IGNORE_GROUPS: "dev-*, staging",
+      SKIP_EXITED_CLEAN: "false",
       METRICS_HISTORY_ENABLED: "yes",
       RESTART_ALERT_ENABLED: "0",
       EVENTS_ENABLED: "false",
@@ -208,6 +232,11 @@ describe("loadConfig", () => {
     assert.equal(config.defaultGroup, "Standalone");
     assert.equal(config.syncIntervalMs, 15_000);
     assert.equal(config.autoDeregister, false);
+    assert.deepEqual(
+      config.ignoreGroupPatterns.map((p) => p.source),
+      ["^dev-.*$", "^staging$"],
+    );
+    assert.equal(config.skipExitedClean, false);
     assert.equal(config.metricsHistoryEnabled, true);
     assert.equal(config.restartAlertEnabled, false);
     assert.equal(config.eventsEnabled, false);

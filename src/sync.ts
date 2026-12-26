@@ -70,7 +70,7 @@ export const createSyncFleet = (config: FleetConfig, docker: DockerSource, kuvas
       }
 
       for (const c of activeContainers) {
-        if (plan.monitored.has(c.name)) continue;
+        if (plan.monitored.has(c.name) || c.skipIfUnmonitored) continue;
         const monId = await kuvasz.addMonitor(c);
         if (monId !== null) plan.monitored.add(c.name);
       }
