@@ -268,6 +268,39 @@ export class DockerClient {
       }, delay);
     };
 
+    const processEventLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch (err) {
+        console.warn("[kuvafleet] Skipping malformed Docker event line:", err instanceof Error ? err.message : err);
+        return;
+      }
+
+      if (!parsed || typeof parsed !== "object") {
+        console.warn("[kuvafleet] Skipping non-object Docker event line.");
+        return;
+      }
+
+      const raw = parsed as RawDockerEvent;
+      const status = typeof raw.status === "string" ? raw.status : typeof raw.Action === "string" ? raw.Action : "";
+      const id = typeof raw.id === "string" ? raw.id : typeof raw.Actor?.ID === "string" ? raw.Actor.ID : "";
+      if (!status || !id) {
+        console.warn("[kuvafleet] Skipping Docker event missing status or id.");
+        return;
+      }
+
+      const rawName = raw.Actor?.Attributes?.name;
+      const name = typeof rawName === "string" && rawName.trim() ? rawName.replace(/^\//, "").trim() : undefined;
+      const time = typeof raw.time === "number" ? raw.time : undefined;
+
+      reconnectDelay = initialDelayMs;
+      onEvent({ status, id, name, time });
+    };
+
     const connect = () => {
       if (stopped) return;
       let settled = false;
@@ -311,42 +344,18 @@ export class DockerClient {
           buffer = lines.pop() ?? "";
 
           for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(trimmed);
-            } catch (err) {
-              console.warn("[kuvafleet] Skipping malformed Docker event line:", err instanceof Error ? err.message : err);
-              continue;
-            }
-
-            if (!parsed || typeof parsed !== "object") {
-              console.warn("[kuvafleet] Skipping non-object Docker event line.");
-              continue;
-            }
-
-            const raw = parsed as RawDockerEvent;
-            const status = typeof raw.status === "string" ? raw.status : typeof raw.Action === "string" ? raw.Action : "";
-            const id = typeof raw.id === "string" ? raw.id : typeof raw.Actor?.ID === "string" ? raw.Actor.ID : "";
-            if (!status || !id) {
-              console.warn("[kuvafleet] Skipping Docker event missing status or id.");
-              continue;
-            }
-
-            const rawName = raw.Actor?.Attributes?.name;
-            const name = typeof rawName === "string" && rawName.trim() ? rawName.replace(/^\//, "").trim() : undefined;
-            const time = typeof raw.time === "number" ? raw.time : undefined;
-
-            reconnectDelay = initialDelayMs;
-            onEvent({ status, id, name, time });
+            processEventLine(line);
           }
         });
 
         res.on("error", (err) => settle(`Docker events stream error: ${err.message}`));
         res.on("aborted", () => settle("Docker events stream aborted"));
-        res.on("end", () => settle("Docker events stream ended"));
+        res.on("end", () => {
+          if (stopped || settled) return;
+          processEventLine(buffer);
+          buffer = "";
+          settle("Docker events stream ended");
+        });
         res.on("close", () => settle("Docker events stream closed"));
       });
 

@@ -676,6 +676,47 @@ describe("DockerClient.watchContainerEvents", () => {
     ]);
   });
 
+  it("processes the final event once before reconnecting even without a trailing newline", async (t) => {
+    const socketPath = makeTestSocketPath();
+    const received: DockerContainerEvent[] = [];
+    const warnings: string[] = [];
+    t.mock.method(console, "warn", (message: string) => warnings.push(message));
+    let connections = 0;
+    const server = http.createServer((_req, res) => {
+      connections++;
+      res.writeHead(200, { "content-type": "application/json" });
+      if (connections === 1) {
+        res.write('{"status":"start","id":"first"}\n  {"Action":"die",');
+        res.end('"Actor":{"ID":"last","Attributes":{"name":"/worker"}}}  ');
+      } else if (connections === 2) {
+        res.end("{bad-json");
+      } else if (connections === 3) {
+        res.end('{"status":"destroy","id":"next"}\n  ');
+      } else {
+        res.flushHeaders();
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const watcher = new DockerClient(socketPath).watchContainerEvents((event) => received.push(event), {
+      initialDelayMs: 10,
+      maxDelayMs: 20,
+    });
+    t.after(async () => {
+      watcher.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await cleanupSocketPath(socketPath);
+    });
+
+    await waitFor(() => connections === 4);
+    assert.deepEqual(received, [
+      { status: "start", id: "first", name: undefined, time: undefined },
+      { status: "die", id: "last", name: "worker", time: undefined },
+      { status: "destroy", id: "next", name: undefined, time: undefined },
+    ]);
+    assert.equal(warnings.filter((message) => message.includes("Skipping malformed Docker event line")).length, 1);
+  });
+
   it("reconnects with exponential backoff on HTTP 500 and immediate disconnect", async (t) => {
     const socketPath = makeTestSocketPath();
     const connectTimes: number[] = [];
