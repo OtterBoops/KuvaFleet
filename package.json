@@ -1,6 +1,6 @@
 {
   "name": "kuvafleet",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "Zero-touch, auto-discovery companion for Kuvasz Uptime and Docker.",
   "main": "dist/index.js",
   "scripts": {

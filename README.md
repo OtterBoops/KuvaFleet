@@ -1,5 +1,10 @@
 # KuvaFleet
 
+[![Build and Push Docker Image](https://github.com/OtterBoops/KuvaFleet/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/OtterBoops/KuvaFleet/actions/workflows/docker-publish.yml)
+[![Release](https://img.shields.io/github/v/release/OtterBoops/KuvaFleet)](https://github.com/OtterBoops/KuvaFleet/releases/latest)
+[![GHCR](https://img.shields.io/badge/ghcr.io-amd64%20%7C%20arm64-blue)](https://github.com/OtterBoops/KuvaFleet/pkgs/container/kuvafleet)
+[![License](https://img.shields.io/badge/license-DBAD-lightgrey)](LICENSE)
+
 Zero-touch Docker auto-discovery companion for [Kuvasz Uptime](https://kuvasz-uptime.dev).
 
 Adding monitor entries to Kuvasz for every single service across dozens of compose files gets old fast. KuvaFleet takes the opposite approach: **mount the Docker socket and monitor everything by default.** It reads the Docker socket, discovers containers, and creates native Kuvasz Docker monitors through the v2 REST API, tagged with each container's Docker Compose project as its category.
