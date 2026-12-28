@@ -82,6 +82,37 @@ describe("diffMonitor", () => {
     assert.deepEqual(patch, { name: "app", uptimeCheckInterval: 60 });
   });
 
+  it("resets removed integrations, failureCountThreshold, and timeoutMs labels to Kuvasz defaults when global defaults are unset", () => {
+    const patch = diffMonitor(
+      managed(1, "app", {
+        integrations: ["slack:ops"],
+        failureCountThreshold: 5,
+        timeoutMs: 12_000,
+      }),
+      containerInfo("app"),
+      basePlanConfig(),
+    );
+
+    assert.deepEqual(patch, {
+      integrations: [],
+      failureCountThreshold: 1,
+      timeoutMs: 5000,
+    });
+
+    assert.equal(
+      diffMonitor(
+        managed(1, "app", {
+          integrations: [],
+          failureCountThreshold: 1,
+          timeoutMs: 5000,
+        }),
+        containerInfo("app"),
+        basePlanConfig(),
+      ),
+      null,
+    );
+  });
+
   it("updates category when the existing monitor has a null category", () => {
     const patch = diffMonitor(managed(1, "app", { category: null }), containerInfo("app", { groupName: "Homelab" }), basePlanConfig());
 

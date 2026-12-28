@@ -35,7 +35,12 @@ export const parseDockerTarget = (endpoint: string): DockerTarget => {
     if (parsed.hostname) {
       throw new Error(`Invalid unix:// Docker endpoint "${endpoint}": expected unix:///path/to/docker.sock`);
     }
-    const socketPath = decodeURIComponent(parsed.pathname);
+    let socketPath: string;
+    try {
+      socketPath = decodeURIComponent(parsed.pathname);
+    } catch {
+      throw new Error(`Invalid unix:// Docker endpoint "${endpoint}": invalid percent-encoding`);
+    }
     if (!socketPath || socketPath === "/") {
       throw new Error(`Invalid unix:// Docker endpoint "${endpoint}": missing socket path`);
     }
@@ -161,18 +166,18 @@ export class DockerClient {
               if (!name) continue;
 
               const labels = item.Labels || {};
-              const ignoreLabel = labels["kuvafleet.ignore"]?.trim().toLowerCase();
-              const explicitIgnore = ignoreLabel === "true";
-              const explicitInclude = ignoreLabel === "false";
+              const ignoreFlag = parseOptionalFlag(labels["kuvafleet.ignore"]);
+              const explicitIgnore = ignoreFlag === true;
+              const explicitInclude = ignoreFlag === false;
               const isSablier = labels["sablier.enable"]?.trim().toLowerCase() === "true" && !explicitInclude;
-              const matchesPattern = config.ignorePatterns.some((p) => p.test(name));
-              const isBuildx = isBuildxContainer(name, typeof item.Image === "string" ? item.Image : "");
+              const matchesPattern = !explicitInclude && config.ignorePatterns.some((p) => p.test(name));
+              const isBuildx = !explicitInclude && isBuildxContainer(name, typeof item.Image === "string" ? item.Image : "");
 
               const rawInterval = labels["kuvafleet.interval"]?.trim();
               const parsedInterval = rawInterval && /^\d+$/.test(rawInterval) ? Number(rawInterval) : NaN;
               const interval =
-                Number.isFinite(parsedInterval) && parsedInterval >= MIN_LABEL_INTERVAL_SEC
-                  ? Math.min(MAX_LABEL_INTERVAL_SEC, parsedInterval)
+                Number.isFinite(parsedInterval) && parsedInterval >= 1
+                  ? Math.min(MAX_LABEL_INTERVAL_SEC, Math.max(MIN_LABEL_INTERVAL_SEC, parsedInterval))
                   : undefined;
 
               const rawIntegrations = labels["kuvafleet.integrations"];
@@ -294,7 +299,7 @@ export class DockerClient {
       }
 
       const rawName = raw.Actor?.Attributes?.name;
-      const name = typeof rawName === "string" && rawName.trim() ? rawName.replace(/^\//, "").trim() : undefined;
+      const name = typeof rawName === "string" && rawName.trim() ? rawName.trim().replace(/^\//, "") : undefined;
       const time = typeof raw.time === "number" ? raw.time : undefined;
 
       reconnectDelay = initialDelayMs;

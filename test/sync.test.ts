@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MANAGED_BY_VALUE } from "../src/fleet.js";
 import { createDebouncedSync, createSyncFleet, DockerSource, KuvaszTarget, verifyDockerHostWithRetry } from "../src/sync.js";
-import { KuvaszApiError } from "../src/kuvasz.js";
+import { DockerHostNotConfiguredError, KuvaszApiError } from "../src/kuvasz.js";
 import { ContainerInfo, FleetConfig, KuvaszDockerMonitor } from "../src/types.js";
 
 const baseConfig = (overrides: Partial<FleetConfig> = {}): FleetConfig => ({
@@ -146,12 +146,14 @@ describe("createSyncFleet", () => {
     const { syncFleet, getInFlight } = createSyncFleet(baseConfig(), docker, kuvasz);
     const first = syncFleet();
     assert.ok(getInFlight() !== null);
-    await syncFleet();
-    await syncFleet();
+    const second = syncFleet();
+    const third = syncFleet();
+    assert.equal(second, first);
+    assert.equal(third, first);
     assert.equal(calls, 1);
 
     releaseFirst();
-    await first;
+    await Promise.all([first, second, third]);
     assert.equal(getInFlight(), null);
     assert.equal(calls, 2);
 
@@ -191,11 +193,11 @@ describe("createSyncFleet", () => {
 
     const { syncFleet, cancelPending } = createSyncFleet(baseConfig(), docker, kuvasz);
     const first = syncFleet();
-    await syncFleet();
+    const second = syncFleet();
     cancelPending();
 
     releaseFirst();
-    await first;
+    await Promise.all([first, second]);
     assert.equal(calls, 1);
   });
 
@@ -495,13 +497,25 @@ describe("verifyDockerHostWithRetry", () => {
         verifyDockerHostWithRetry(
           async () => {
             hostAttempts++;
-            throw new Error("Kuvasz Docker host 'local' is not configured (found: none).");
+            throw new DockerHostNotConfiguredError("Kuvasz Docker host 'local' is not configured (found: none).");
           },
           { maxAttempts: 5, initialDelayMs: 10, sleep: async () => {} },
         ),
-      /is not configured/,
+      DockerHostNotConfiguredError,
     );
     assert.equal(hostAttempts, 1);
+
+    let transientAttempts = 0;
+    await verifyDockerHostWithRetry(
+      async () => {
+        transientAttempts++;
+        if (transientAttempts === 1) {
+          throw new Error("Kuvasz API HTTP 503: upstream service is not configured yet");
+        }
+      },
+      { maxAttempts: 3, initialDelayMs: 10, sleep: async () => {} },
+    );
+    assert.equal(transientAttempts, 2);
   });
 });
 
@@ -522,6 +536,27 @@ describe("createDebouncedSync", () => {
     assert.equal(runs, 0);
     await new Promise((resolve) => setTimeout(resolve, 80));
     assert.equal(runs, 1);
+  });
+
+  it("forces a sync at maxWaitMs even when triggers arrive continuously", async (t) => {
+    let runs = 0;
+    const debounced = createDebouncedSync(
+      async () => {
+        runs++;
+      },
+      50,
+      90,
+    );
+    t.after(() => debounced.stop());
+
+    const interval = setInterval(() => debounced.trigger(), 20);
+    t.after(() => clearInterval(interval));
+
+    debounced.trigger();
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    clearInterval(interval);
+
+    assert.ok(runs >= 1, `expected at least 1 sync by maxWaitMs, got ${runs}`);
   });
 
   it("cancels a pending trigger when stopped", async () => {

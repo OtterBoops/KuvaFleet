@@ -3,6 +3,8 @@ import { ContainerInfo, FleetConfig, KuvaszDockerMonitor, MonitorPatch } from ".
 export const MANAGED_BY_VALUE = "kuvafleet";
 export const MIN_INTERVAL_SEC = 5;
 export const DEFAULT_INTERVAL_SEC = 60;
+export const DEFAULT_FAILURE_COUNT_THRESHOLD = 1;
+export const DEFAULT_TIMEOUT_MS = 5000;
 
 export interface MonitorPayloadInput {
   container: string;
@@ -118,22 +120,17 @@ export const diffMonitor = (monitor: KuvaszDockerMonitor, container: ContainerIn
   if (monitor.restartAlertEnabled !== undefined && monitor.restartAlertEnabled !== desired.restartAlertEnabled) {
     patch.restartAlertEnabled = desired.restartAlertEnabled;
   }
-  if (
-    desired.integrations !== undefined &&
-    monitor.integrations !== undefined &&
-    !sameStringSet(monitor.integrations, desired.integrations)
-  ) {
-    patch.integrations = desired.integrations;
+  const desiredIntegrations = desired.integrations ?? [];
+  if (monitor.integrations !== undefined && !sameStringSet(monitor.integrations, desiredIntegrations)) {
+    patch.integrations = desiredIntegrations;
   }
-  if (
-    desired.failureCountThreshold !== undefined &&
-    monitor.failureCountThreshold !== undefined &&
-    monitor.failureCountThreshold !== desired.failureCountThreshold
-  ) {
-    patch.failureCountThreshold = desired.failureCountThreshold;
+  const desiredFailureCountThreshold = desired.failureCountThreshold ?? DEFAULT_FAILURE_COUNT_THRESHOLD;
+  if (monitor.failureCountThreshold !== undefined && monitor.failureCountThreshold !== desiredFailureCountThreshold) {
+    patch.failureCountThreshold = desiredFailureCountThreshold;
   }
-  if (desired.timeoutMs !== undefined && monitor.timeoutMs !== undefined && monitor.timeoutMs !== desired.timeoutMs) {
-    patch.timeoutMs = desired.timeoutMs;
+  const desiredTimeoutMs = desired.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (monitor.timeoutMs !== undefined && monitor.timeoutMs !== desiredTimeoutMs) {
+    patch.timeoutMs = desiredTimeoutMs;
   }
 
   return Object.keys(patch).length > 0 ? patch : null;

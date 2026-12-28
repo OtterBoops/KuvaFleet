@@ -9,7 +9,7 @@ Adding monitor entries to Kuvasz for every single service across dozens of compo
 ## What it does
 
 - **Zero-touch discovery:** Watches the Docker `/events` stream (`start`, `die`, `destroy`) for debounced instant syncs and polls `/containers/json?all=1` on `SYNC_INTERVAL` as a safety net, creating native Kuvasz Docker monitors via `POST /api/v2/docker-monitors`.
-- **Category grouping:** Sets each monitor's `category` from the Compose project (`com.docker.compose.project`), the `kuvafleet.group` label, or `DEFAULT_GROUP`.
+- **Category grouping:** Sets each monitor's `category` from the `kuvafleet.group` label, falling back to the Compose project (`com.docker.compose.project`), then `DEFAULT_GROUP`.
 - **Opt-out filtering:** Exclude temp or internal containers with wildcard environment variables or a single label.
 - **Lightweight:** Single small container, zero runtime dependencies, uses Node's built-in `fetch`.
 
@@ -99,15 +99,15 @@ KuvaFleet needs to read the Docker socket itself to discover containers, while K
 | `METRICS_HISTORY_ENABLED` | `false` | Default Kuvasz monitor `metricsHistoryEnabled` (CPU and memory sampling); overridable per container with `kuvafleet.metrics` |
 | `RESTART_ALERT_ENABLED` | `true` | Default Kuvasz monitor `restartAlertEnabled`; overridable per container with `kuvafleet.restart-alert` |
 
-Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `SKIP_EXITED_CLEAN`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`, `EVENTS_ENABLED`) accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, case-insensitively. Blank values silently use the default; any other non-empty value logs a warning and falls back to the default. `SYNC_INTERVAL` must be a whole number of seconds: values that are not entirely digits (for example `2m` or `10min`) log a warning and fall back to `30`, values below 5 are raised to 5, and values above 2147483 are lowered to 2147483. `EVENT_DEBOUNCE_MS` must be a whole number of milliseconds: invalid values fall back to `2000`, and out-of-range values are clamped to `100`..`60000`. The `kuvafleet.interval` label takes a whole number of seconds, is capped at 2147483, and is ignored when it is below 5 or not entirely digits.
+Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `SKIP_EXITED_CLEAN`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`, `EVENTS_ENABLED`) accept `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off`, case-insensitively. Blank values silently use the default; any other non-empty value logs a warning and falls back to the default. `SYNC_INTERVAL` must be a positive whole number of seconds: `0` and values that are not entirely digits (for example `2m` or `10min`) log a warning and fall back to `30`, values from 1 to 4 are raised to 5, and values above 2147483 are lowered to 2147483. `DEFAULT_INTERVAL` follows the same rule with a default of `60`. `EVENT_DEBOUNCE_MS` must be a positive whole number of milliseconds: `0` and invalid values log a warning and fall back to `2000`, values from 1 to 99 are raised to 100, and values above 60000 are lowered to 60000. The `kuvafleet.interval` label takes a positive whole number of seconds, clamps values 1 to 4 up to 5, caps values at 2147483, and is ignored when it is `0` or not entirely digits.
 
 ---
 
 ### Deregistration
 
 - **Stopped / crashing containers:** KuvaFleet keeps them monitored so Kuvasz can flag them as **DOWN** and send alerts. Unmonitored one-shot containers that have already exited cleanly (`Exited (0)`) are skipped when `SKIP_EXITED_CLEAN=true`, unless opted in with `kuvafleet.ignore: "false"`.
-- **Destroyed containers (`docker rm`):** KuvaFleet automatically deletes their monitors from Kuvasz on the next sync.
-- **Ignored containers:** Adding `kuvafleet.ignore: "true"` purges the monitor from Kuvasz.
+- **Destroyed containers (`docker rm`):** When `AUTO_DEREGISTER=true` (the default), KuvaFleet automatically deletes their monitors from Kuvasz on the next sync.
+- **Ignored containers:** When `AUTO_DEREGISTER=true` (the default), adding `kuvafleet.ignore: "true"` purges the monitor from Kuvasz.
 - **Ownership:** KuvaFleet deletes only monitors created by KuvaFleet, which carry `metaValues.managedBy: "kuvafleet"`. Monitors you created by hand in Kuvasz are never deleted, even for containers that are gone, stopped or ignored.
 - **Read-only monitors:** If Kuvasz manages monitors through its YAML configuration file, the REST API is read-only (HTTP 405). KuvaFleet cannot create or delete monitors in that mode.
 

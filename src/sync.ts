@@ -1,5 +1,5 @@
 import { planMonitorSync } from "./fleet.js";
-import { isFatalKuvaszError } from "./kuvasz.js";
+import { DockerHostNotConfiguredError, isFatalKuvaszError } from "./kuvasz.js";
 import { ContainerInfo, FleetConfig, KuvaszDockerMonitor, MonitorPatch } from "./types.js";
 
 const DEFAULT_VERIFY_MAX_ATTEMPTS = 5;
@@ -25,8 +25,7 @@ export interface VerifyRetryOptions {
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-const isNonRetryableVerifyError = (err: unknown): boolean =>
-  isFatalKuvaszError(err) || (err instanceof Error && err.message.includes("is not configured"));
+const isNonRetryableVerifyError = (err: unknown): boolean => isFatalKuvaszError(err) || err instanceof DockerHostNotConfiguredError;
 
 export const verifyDockerHostWithRetry = async (verify: () => Promise<void>, options: VerifyRetryOptions = {}): Promise<void> => {
   const maxAttempts = options.maxAttempts ?? DEFAULT_VERIFY_MAX_ATTEMPTS;
@@ -91,7 +90,7 @@ export const createSyncFleet = (config: FleetConfig, docker: DockerSource, kuvas
   const syncFleet = (): Promise<void> => {
     if (inFlight) {
       if (!cancelled) pendingResync = true;
-      return Promise.resolve();
+      return inFlight;
     }
 
     const run = (async () => {
@@ -123,21 +122,32 @@ export interface DebouncedSync {
   stop(): void;
 }
 
-export const createDebouncedSync = (syncFleet: () => Promise<void>, debounceMs: number): DebouncedSync => {
+export const createDebouncedSync = (
+  syncFleet: () => Promise<void>,
+  debounceMs: number,
+  maxWaitMs: number = Math.max(debounceMs * 5, 10_000),
+): DebouncedSync => {
   let timer: NodeJS.Timeout | null = null;
+  let firstTriggerAt: number | null = null;
   let stopped = false;
 
   return {
     trigger() {
       if (stopped) return;
+      const now = Date.now();
+      if (firstTriggerAt === null) firstTriggerAt = now;
+      const remainingCapMs = Math.max(0, firstTriggerAt + maxWaitMs - now);
+      const delay = Math.min(debounceMs, remainingCapMs);
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
+        firstTriggerAt = null;
         if (!stopped) void syncFleet();
-      }, debounceMs);
+      }, delay);
     },
     stop() {
       stopped = true;
+      firstTriggerAt = null;
       if (timer) {
         clearTimeout(timer);
         timer = null;

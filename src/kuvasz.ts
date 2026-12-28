@@ -15,6 +15,13 @@ export class KuvaszApiError extends Error {
   }
 }
 
+export class DockerHostNotConfiguredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DockerHostNotConfiguredError";
+  }
+}
+
 export const isFatalKuvaszError = (err: unknown): boolean =>
   err instanceof KuvaszApiError && (err.status === 401 || err.status === 403 || err.status === 405);
 
@@ -52,7 +59,7 @@ export class KuvaszClient {
     const name = this.config.kuvaszDockerHost;
     if (!body.some((host) => host.name === name)) {
       const names = body.map((host) => host.name);
-      throw new Error(
+      throw new DockerHostNotConfiguredError(
         `Kuvasz Docker host '${name}' is not configured (found: ${names.join(", ") || "none"}). Add it to the docker-hosts section of the Kuvasz configuration.`,
       );
     }

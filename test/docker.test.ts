@@ -116,6 +116,7 @@ describe("parseDockerTarget", () => {
     assert.throws(() => parseDockerTarget("ssh://user@host"), /Unsupported Docker endpoint scheme/);
     assert.throws(() => parseDockerTarget("unix://var/run/docker.sock"), /expected unix:\/\/\/path\/to\/docker\.sock/);
     assert.throws(() => parseDockerTarget("unix:///"), /missing socket path/);
+    assert.throws(() => parseDockerTarget("unix:///var/run/docker%ZZ.sock"), /invalid percent-encoding/);
     assert.throws(() => parseDockerTarget("tcp://"), /missing hostname/);
     assert.throws(() => parseDockerTarget("http://:2375"), /Invalid Docker endpoint URL/);
   });
@@ -209,10 +210,13 @@ describe("DockerClient.getContainers", () => {
     );
   });
 
-  it("marks containers ignored by the kuvafleet.ignore label", async (t) => {
+  it("marks containers ignored by the kuvafleet.ignore label using boolean flag values", async (t) => {
     const stub = await startDockerStub([
-      { Id: "a", Names: ["/explicit"], Image: "nginx:latest", Labels: { "kuvafleet.ignore": "true" } },
-      { Id: "b", Names: ["/normal"], Image: "nginx:latest", Labels: {} },
+      { Id: "a", Names: ["/explicit-true"], Image: "nginx:latest", Labels: { "kuvafleet.ignore": "true" } },
+      { Id: "b", Names: ["/explicit-one"], Image: "nginx:latest", Labels: { "kuvafleet.ignore": "1" } },
+      { Id: "c", Names: ["/explicit-yes"], Image: "nginx:latest", Labels: { "kuvafleet.ignore": "YES" } },
+      { Id: "d", Names: ["/explicit-on"], Image: "nginx:latest", Labels: { "kuvafleet.ignore": "on" } },
+      { Id: "e", Names: ["/normal"], Image: "nginx:latest", Labels: {} },
     ]);
     t.after(stub.close);
 
@@ -220,7 +224,24 @@ describe("DockerClient.getContainers", () => {
 
     assert.deepEqual(
       containers.map((c) => c.ignored),
-      [true, false],
+      [true, true, true, true, false],
+    );
+  });
+
+  it("lets kuvafleet.ignore falsy flag values override IGNORE_CONTAINERS and SKIP_BUILDX", async (t) => {
+    const stub = await startDockerStub([
+      { Id: "a", Names: ["/api-dev"], Image: "nginx:latest", Labels: { "kuvafleet.ignore": "false" } },
+      { Id: "b", Names: ["/web-dev"], Image: "nginx:latest", Labels: { "kuvafleet.ignore": "0" } },
+      { Id: "c", Names: ["/buildx_buildkit_builder0"], Image: "moby/buildkit:buildx-stable-1", Labels: { "kuvafleet.ignore": "no" } },
+      { Id: "d", Names: ["/buildx_buildkit_builder1"], Image: "moby/buildkit:buildx-stable-1", Labels: { "kuvafleet.ignore": "off" } },
+    ]);
+    t.after(stub.close);
+
+    const containers = await stub.client.getContainers(baseConfig({ ignorePatterns: [/^.*-dev$/i], skipBuildx: true }));
+
+    assert.deepEqual(
+      containers.map((c) => c.ignored),
+      [false, false, false, false],
     );
   });
 
@@ -432,13 +453,15 @@ describe("DockerClient.getContainers", () => {
     );
   });
 
-  it("accepts intervals of 5 seconds or more, caps at 2147483, and drops smaller or invalid values", async (t) => {
+  it("clamps positive intervals 1-4 to 5, caps at 2147483, and drops 0 or invalid values", async (t) => {
     const stub = await startDockerStub([
       { Id: "a", Names: ["/a"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "5" } },
       { Id: "b", Names: ["/b"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "60" } },
       { Id: "c", Names: ["/c"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "2147483" } },
       { Id: "d", Names: ["/d"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "3000000" } },
       { Id: "e", Names: ["/e"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "4" } },
+      { Id: "e2", Names: ["/e2"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "1" } },
+      { Id: "e3", Names: ["/e3"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "0" } },
       { Id: "f", Names: ["/f"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "abc" } },
       { Id: "g", Names: ["/g"], Image: "nginx:latest", Labels: { "kuvafleet.interval": "2m" } },
       { Id: "h", Names: ["/h"], Image: "nginx:latest", Labels: {} },
@@ -450,7 +473,7 @@ describe("DockerClient.getContainers", () => {
 
     assert.deepEqual(
       containers.map((c) => c.interval),
-      [5, 60, 2147483, 2147483, undefined, undefined, undefined, undefined, undefined],
+      [5, 60, 2147483, 2147483, 5, 5, undefined, undefined, undefined, undefined, undefined],
     );
   });
 
@@ -676,7 +699,7 @@ describe("DockerClient.watchContainerEvents", () => {
     ]);
   });
 
-  it("processes the final event once before reconnecting even without a trailing newline", async (t) => {
+  it("processes the final event once before reconnecting even without a trailing newline and trims before stripping leading slash", async (t) => {
     const socketPath = makeTestSocketPath();
     const received: DockerContainerEvent[] = [];
     const warnings: string[] = [];
@@ -687,7 +710,7 @@ describe("DockerClient.watchContainerEvents", () => {
       res.writeHead(200, { "content-type": "application/json" });
       if (connections === 1) {
         res.write('{"status":"start","id":"first"}\n  {"Action":"die",');
-        res.end('"Actor":{"ID":"last","Attributes":{"name":"/worker"}}}  ');
+        res.end('"Actor":{"ID":"last","Attributes":{"name":" /worker "}}}  ');
       } else if (connections === 2) {
         res.end("{bad-json");
       } else if (connections === 3) {
