@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
-import { buildMonitorPayload, KuvaszApiError, KuvaszClient } from "../src/kuvasz.js";
+import { buildMonitorPayload, DockerHostNotConfiguredError, isFatalKuvaszError, KuvaszApiError, KuvaszClient } from "../src/kuvasz.js";
 import { FleetConfig } from "../src/types.js";
 
 interface RecordedRequest {
@@ -149,6 +149,52 @@ describe("KuvaszClient.verifyDockerHost", () => {
     await assert.rejects(() => client.verifyDockerHost(), /'local' is not configured.*homelab/);
   });
 
+  it("reports 'none' when docker-hosts returns an empty list", async (t) => {
+    const stub = await startStub((_req, res) => json(res, 200, []));
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url, { kuvaszDockerHost: "local" }));
+    await assert.rejects(
+      () => client.verifyDockerHost(),
+      (err) => err instanceof DockerHostNotConfiguredError && err.message.includes("(found: none)"),
+    );
+  });
+
+  it("aborts verifyDockerHost when the caller signal aborts", async (t) => {
+    const stub = await startStub((_req, _res) => {
+      // Intentionally stall
+    });
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("Shutdown requested")), 25);
+    t.after(() => clearTimeout(timer));
+
+    await assert.rejects(() => client.verifyDockerHost(controller.signal), /Shutdown requested|abort/i);
+  });
+
+  it("rejects when a Kuvasz request exceeds requestTimeoutMs", async (t) => {
+    const stub = await startStub((_req, _res) => {
+      // Intentionally stall
+    });
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url), { requestTimeoutMs: 40 });
+    await assert.rejects(() => client.verifyDockerHost(), /timeout|aborted/i);
+  });
+
+  it("rejects 204 empty responses as non-array on verifyDockerHost", async (t) => {
+    const stub = await startStub((_req, res) => {
+      res.writeHead(204);
+      res.end();
+    });
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url));
+    await assert.rejects(() => client.verifyDockerHost(), /non-array docker-hosts response/);
+  });
+
   it("strips trailing slashes from the base URL", async (t) => {
     const stub = await startStub((_req, res) => json(res, 200, [{ name: "local" }]));
     t.after(stub.close);
@@ -206,6 +252,34 @@ describe("KuvaszClient.getMonitors", () => {
 
     const client = new KuvaszClient(baseConfig(stub.url));
     await assert.rejects(() => client.getMonitors(), /non-array docker-monitors response/);
+  });
+
+  it("rejects when docker-monitors returns an empty 200 body or non-JSON", async (t) => {
+    const emptyStub = await startStub((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end();
+    });
+    t.after(emptyStub.close);
+
+    await assert.rejects(() => new KuvaszClient(baseConfig(emptyStub.url)).getMonitors(), /non-array docker-monitors response/);
+
+    const htmlStub = await startStub((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("not json");
+    });
+    t.after(htmlStub.close);
+
+    await assert.rejects(() => new KuvaszClient(baseConfig(htmlStub.url)).getMonitors(), /non-JSON response \(HTTP 200\): not json/);
+  });
+
+  it("rejects when getMonitors times out", async (t) => {
+    const stub = await startStub((_req, _res) => {
+      // Intentionally stall
+    });
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url), { requestTimeoutMs: 40 });
+    await assert.rejects(() => client.getMonitors(), /timeout|aborted/i);
   });
 });
 
@@ -317,14 +391,19 @@ describe("KuvaszClient.addMonitor", () => {
     assert.equal(id, null);
   });
 
-  it("returns null when the response has no numeric id", async (t) => {
-    const stub = await startStub((_req, res) => json(res, 201, { name: "app" }));
-    t.after(stub.close);
+  it("returns null when the response has no numeric id or is empty 204", async (t) => {
+    const noId = await startStub((_req, res) => json(res, 201, { name: "app" }));
+    t.after(noId.close);
 
-    const client = new KuvaszClient(baseConfig(stub.url));
-    const id = await client.addMonitor({ name: "app", ignored: false, groupName: "Standalone" });
+    assert.equal(await new KuvaszClient(baseConfig(noId.url)).addMonitor({ name: "app", ignored: false, groupName: "Standalone" }), null);
 
-    assert.equal(id, null);
+    const empty = await startStub((_req, res) => {
+      res.writeHead(204);
+      res.end();
+    });
+    t.after(empty.close);
+
+    assert.equal(await new KuvaszClient(baseConfig(empty.url)).addMonitor({ name: "app", ignored: false, groupName: "Standalone" }), null);
   });
 
   it("rethrows KuvaszApiError on fatal auth or read-only statuses", async (t) => {
@@ -412,14 +491,16 @@ describe("KuvaszClient.deleteMonitor", () => {
   });
 
   it("rethrows KuvaszApiError on fatal auth or read-only statuses", async (t) => {
-    const stub = await startStub((_req, res) => json(res, 405, { message: "read-only" }));
-    t.after(stub.close);
+    for (const status of [401, 403, 405]) {
+      const stub = await startStub((_req, res) => json(res, status, { message: "denied" }));
+      t.after(stub.close);
 
-    const client = new KuvaszClient(baseConfig(stub.url));
-    await assert.rejects(
-      () => client.deleteMonitor(7, "old-app"),
-      (err) => err instanceof KuvaszApiError && err.status === 405,
-    );
+      const client = new KuvaszClient(baseConfig(stub.url));
+      await assert.rejects(
+        () => client.deleteMonitor(7, "old-app"),
+        (err) => err instanceof KuvaszApiError && err.status === status,
+      );
+    }
   });
 
   it("returns null/false on network errors for addMonitor, updateMonitor, and deleteMonitor", async () => {
@@ -431,5 +512,18 @@ describe("KuvaszClient.deleteMonitor", () => {
     assert.equal(await client.addMonitor({ name: "app", ignored: false, groupName: "Standalone" }), null);
     assert.equal(await client.updateMonitor(7, { category: "Ops" }, "app"), false);
     assert.equal(await client.deleteMonitor(7, "app"), false);
+  });
+});
+
+describe("isFatalKuvaszError", () => {
+  it("matches only KuvaszApiError with 401, 403, or 405", () => {
+    assert.equal(isFatalKuvaszError(new KuvaszApiError(401, "unauth")), true);
+    assert.equal(isFatalKuvaszError(new KuvaszApiError(403, "forbidden")), true);
+    assert.equal(isFatalKuvaszError(new KuvaszApiError(405, "read-only")), true);
+    assert.equal(isFatalKuvaszError(new KuvaszApiError(400, "bad")), false);
+    assert.equal(isFatalKuvaszError(new KuvaszApiError(404, "not found")), false);
+    assert.equal(isFatalKuvaszError(new KuvaszApiError(500, "boom")), false);
+    assert.equal(isFatalKuvaszError(new Error("Kuvasz API HTTP 401")), false);
+    assert.equal(isFatalKuvaszError(null), false);
   });
 });

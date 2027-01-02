@@ -129,11 +129,19 @@ export const isCleanExitedContainer = (state?: string, status?: string): boolean
   typeof status === "string" &&
   /^exited\s*\(0\)(?:\s|$)/i.test(status.trim());
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+
+export interface DockerClientOptions {
+  requestTimeoutMs?: number;
+}
+
 export class DockerClient {
   private readonly target: DockerTarget;
+  private readonly requestTimeoutMs: number;
 
-  constructor(endpoint: string) {
+  constructor(endpoint: string, options: DockerClientOptions = {}) {
     this.target = parseDockerTarget(endpoint);
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   }
 
   private requestOptions(path: string, extra: http.RequestOptions = {}): http.RequestOptions {
@@ -148,7 +156,7 @@ export class DockerClient {
 
   public getContainers(config: FleetConfig): Promise<ContainerInfo[]> {
     return new Promise((resolve, reject) => {
-      const req = http.request(this.requestOptions("/containers/json?all=1", { timeout: 10000 }), (res) => {
+      const req = http.request(this.requestOptions("/containers/json?all=1", { timeout: this.requestTimeoutMs }), (res) => {
         let body = "";
         res.setEncoding("utf8");
         res.on("data", (chunk) => (body += chunk));
@@ -242,7 +250,10 @@ export class DockerClient {
         });
       });
 
-      req.on("timeout", () => req.destroy(new Error("Docker API request timed out after 10s")));
+      req.on("timeout", () => {
+        const label = this.requestTimeoutMs % 1000 === 0 ? `${this.requestTimeoutMs / 1000}s` : `${this.requestTimeoutMs}ms`;
+        req.destroy(new Error(`Docker API request timed out after ${label}`));
+      });
       req.on("error", reject);
       req.end();
     });

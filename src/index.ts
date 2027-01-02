@@ -1,22 +1,66 @@
 import { loadConfig } from "./config.js";
-import { DockerClient, EventStreamHandle } from "./docker.js";
+import { DockerClient, DockerContainerEvent, EventStreamHandle, EventStreamOptions } from "./docker.js";
 import { KuvaszClient } from "./kuvasz.js";
-import { createDebouncedSync, createSyncFleet, DebouncedSync, verifyDockerHostWithRetry } from "./sync.js";
+import { createDebouncedSync, createSyncFleet, DebouncedSync, DockerSource, KuvaszTarget, verifyDockerHostWithRetry } from "./sync.js";
+import { FleetConfig } from "./types.js";
 
 const SHUTDOWN_GRACE_MS = 5000;
 
-const main = async () => {
+export interface MainProcess {
+  on(event: "SIGTERM" | "SIGINT", listener: () => void): unknown;
+  exit(code: number): unknown;
+}
+
+export interface MainDockerClient extends DockerSource {
+  watchContainerEvents(onEvent: (event: DockerContainerEvent) => void, options?: EventStreamOptions): EventStreamHandle;
+}
+
+export interface MainKuvaszClient extends KuvaszTarget {
+  verifyDockerHost(signal?: AbortSignal): Promise<void>;
+}
+
+export interface RunMainDeps {
+  loadConfig: () => FleetConfig;
+  createDockerClient: (socket: string) => MainDockerClient;
+  createKuvaszClient: (config: FleetConfig) => MainKuvaszClient;
+  verifyDockerHostWithRetry: typeof verifyDockerHostWithRetry;
+  createSyncFleet: typeof createSyncFleet;
+  createDebouncedSync: typeof createDebouncedSync;
+  proc: MainProcess;
+  shutdownGraceMs: number;
+}
+
+export const runMain = async (overrides: Partial<RunMainDeps> = {}): Promise<void> => {
+  const deps: RunMainDeps = {
+    loadConfig,
+    createDockerClient: (socket) => new DockerClient(socket),
+    createKuvaszClient: (config) => new KuvaszClient(config),
+    verifyDockerHostWithRetry,
+    createSyncFleet,
+    createDebouncedSync,
+    proc: process,
+    shutdownGraceMs: SHUTDOWN_GRACE_MS,
+    ...overrides,
+  };
+
   console.log(
     "------------------------------------------------\n KuvaFleet - Zero-Touch Docker Monitoring\n https://github.com/OtterBoops/KuvaFleet\n------------------------------------------------",
   );
 
   const shutdownController = new AbortController();
   let shuttingDown = false;
+  let exited = false;
   let timer: NodeJS.Timeout | null = null;
   let eventsWatcher: EventStreamHandle | null = null;
   let debouncedSync: DebouncedSync | null = null;
   let getInFlight: (() => Promise<void> | null) | null = null;
   let cancelPending: (() => void) | null = null;
+
+  const exitOnce = (code: number) => {
+    if (exited) return;
+    exited = true;
+    deps.proc.exit(code);
+  };
 
   const shutdown = (sig: string) => {
     if (shuttingDown) return;
@@ -33,26 +77,27 @@ const main = async () => {
 
     const pending = getInFlight?.() ?? null;
     if (!pending) {
-      process.exit(0);
+      exitOnce(0);
+      return;
     }
 
-    const graceTimer = setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS);
+    const graceTimer = setTimeout(() => exitOnce(0), deps.shutdownGraceMs);
     graceTimer.unref();
     void pending.finally(() => {
       clearTimeout(graceTimer);
-      process.exit(0);
+      exitOnce(0);
     });
   };
 
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
-  process.on("SIGINT", () => shutdown("SIGINT"));
+  deps.proc.on("SIGTERM", () => shutdown("SIGTERM"));
+  deps.proc.on("SIGINT", () => shutdown("SIGINT"));
 
-  const config = loadConfig();
-  const docker = new DockerClient(config.dockerSocket);
-  const kuvasz = new KuvaszClient(config);
+  const config = deps.loadConfig();
+  const docker = deps.createDockerClient(config.dockerSocket);
+  const kuvasz = deps.createKuvaszClient(config);
 
   try {
-    await verifyDockerHostWithRetry(() => kuvasz.verifyDockerHost(shutdownController.signal), {
+    await deps.verifyDockerHostWithRetry(() => kuvasz.verifyDockerHost(shutdownController.signal), {
       signal: shutdownController.signal,
     });
   } catch (err) {
@@ -61,10 +106,10 @@ const main = async () => {
   }
   if (shuttingDown) return;
 
-  const syncControl = createSyncFleet(config, docker, kuvasz);
+  const syncControl = deps.createSyncFleet(config, docker, kuvasz);
   getInFlight = syncControl.getInFlight;
   cancelPending = syncControl.cancelPending;
-  debouncedSync = createDebouncedSync(syncControl.syncFleet, config.eventDebounceMs);
+  debouncedSync = deps.createDebouncedSync(syncControl.syncFleet, config.eventDebounceMs);
 
   await syncControl.syncFleet();
   if (shuttingDown) return;
@@ -85,7 +130,9 @@ const main = async () => {
   }
 };
 
-main().catch((err) => {
-  console.error("[kuvafleet] Fatal startup error:", err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+if (typeof require !== "undefined" && require.main === module) {
+  runMain().catch((err) => {
+    console.error("[kuvafleet] Fatal startup error:", err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

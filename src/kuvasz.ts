@@ -25,15 +25,26 @@ export class DockerHostNotConfiguredError extends Error {
 export const isFatalKuvaszError = (err: unknown): boolean =>
   err instanceof KuvaszApiError && (err.status === 401 || err.status === 403 || err.status === 405);
 
+export interface KuvaszClientOptions {
+  requestTimeoutMs?: number;
+}
+
 export class KuvaszClient {
-  constructor(private config: FleetConfig) {}
+  private readonly requestTimeoutMs: number;
+
+  constructor(
+    private config: FleetConfig,
+    options: KuvaszClientOptions = {},
+  ) {
+    this.requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+  }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T | null> {
     const base = this.config.kuvaszUrl.replace(/\/+$/, "");
     const headers: Record<string, string> = { "X-API-KEY": this.config.kuvaszApiKey };
     if (init.method === "POST" || init.method === "PATCH") headers["Content-Type"] = "application/json";
 
-    const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const timeoutSignal = AbortSignal.timeout(this.requestTimeoutMs);
     const signal = init.signal ? AbortSignal.any([timeoutSignal, init.signal]) : timeoutSignal;
 
     const res = await fetch(`${base}${path}`, {
