@@ -73,7 +73,7 @@ services:
       # Optional: comma-separated group / Compose project ignore list (names or wildcards, default: empty)
       # - IGNORE_GROUPS=dev-*,migrations
 
-      # Optional: automatically remove stale monitors when containers are destroyed or ignored (default: true)
+      # Optional: automatically remove stale or duplicate managed monitors when containers are destroyed, ignored, or already monitored (default: true)
       # - AUTO_DEREGISTER=true
 
       # Optional: ignore Docker buildx / buildkit builders (default: true)
@@ -97,13 +97,13 @@ services:
       # Optional: default check interval in seconds (default: 60, minimum: 5)
       # - DEFAULT_INTERVAL=60
 
-      # Optional: comma-separated Kuvasz integration IDs to attach by default
+      # Optional: comma-separated Kuvasz integration IDs to attach by default (unset uses Kuvasz defaults)
       # - DEFAULT_INTEGRATIONS=slack:ops,discord:alerts
 
-      # Optional: consecutive failed checks before alerting (positive integer)
+      # Optional: consecutive failed checks before alerting (positive integer; unset uses Kuvasz default)
       # - FAILURE_COUNT_THRESHOLD=3
 
-      # Optional: Docker check timeout in milliseconds (positive integer)
+      # Optional: Docker check timeout in milliseconds (positive integer; unset uses Kuvasz default)
       # - TIMEOUT_MS=5000
 
       # Optional: Docker daemon endpoint (default: /var/run/docker.sock).

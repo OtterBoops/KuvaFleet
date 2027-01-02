@@ -13,7 +13,7 @@ Adding monitor entries to Kuvasz for every single service across dozens of compo
 
 ## What it does
 
-- **Zero-touch discovery:** Watches the Docker `/events` stream (`start`, `die`, `destroy`) for debounced instant syncs and polls `/containers/json?all=1` on `SYNC_INTERVAL` as a safety net, creating native Kuvasz Docker monitors via `POST /api/v2/docker-monitors`.
+- **Zero-touch discovery:** Watches the Docker `/events` stream (`start`, `die`, `destroy`) for debounced instant syncs (reconnecting with backoff and triggering a reconcile sync on reconnect) and polls `/containers/json?all=1` on `SYNC_INTERVAL` as a safety net, creating native Kuvasz Docker monitors via `POST /api/v2/docker-monitors`.
 - **Category grouping:** Sets each monitor's `category` from the `kuvafleet.group` label, falling back to the Compose project (`com.docker.compose.project`), then `DEFAULT_GROUP`.
 - **Opt-out filtering:** Exclude temp or internal containers with wildcard environment variables or a single label.
 - **Lightweight:** Single small container, zero runtime dependencies, uses Node's built-in `fetch`.
@@ -82,18 +82,18 @@ KuvaFleet needs to read the Docker socket itself to discover containers, while K
 
 | Variable | Default | Description |
 |---|---|---|
-| `KUVASZ_URL` | `http://kuvasz:8080` | URL of the Kuvasz instance |
+| `KUVASZ_URL` | `http://kuvasz:8080` | `http://` or `https://` URL of the Kuvasz instance (validated at startup) |
 | `KUVASZ_API_KEY` | *(required)* | Kuvasz API key, sent as the `X-API-KEY` header. Set as `ADMIN_API_KEY` in Kuvasz, at least 16 characters |
 | `KUVASZ_DOCKER_HOST` | `local` | Name of the Docker host configured in Kuvasz's `docker-hosts` YAML section. Must exist in Kuvasz or KuvaFleet exits at startup |
-| `DOCKER_HOST` | *(unset)* | Docker daemon endpoint (`unix:///var/run/docker.sock`, `tcp://host:port`, `http://host:port`, or a socket path). Takes precedence over `DOCKER_SOCKET` |
-| `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker socket path or endpoint URL (`unix://`, `tcp://`, `http://`) KuvaFleet reads to discover containers when `DOCKER_HOST` is unset |
+| `DOCKER_HOST` | *(unset)* | Docker daemon endpoint (`unix:///var/run/docker.sock`, `tcp://host:port`, `http://host:port`, or a socket path; validated at startup). Takes precedence over `DOCKER_SOCKET` |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker socket path or endpoint URL (`unix://`, `tcp://`, `http://`; validated at startup) KuvaFleet reads to discover containers when `DOCKER_HOST` is unset |
 | `SYNC_INTERVAL` | `30` | Periodic reconcile safety-net frequency in seconds (minimum 5) |
-| `EVENTS_ENABLED` | `true` | Watch Docker `/events` (`start`, `die`, `destroy`) to trigger debounced instant syncs |
+| `EVENTS_ENABLED` | `true` | Watch Docker `/events` (`start`, `die`, `destroy`) for debounced instant syncs, with reconnect backoff and a reconcile sync on reconnect |
 | `EVENT_DEBOUNCE_MS` | `2000` | Trailing debounce window in milliseconds for Docker event bursts (clamped to 100..60000) |
-| `AUTO_DEREGISTER` | `true` | Delete stale monitors when containers are destroyed or ignored |
+| `AUTO_DEREGISTER` | `true` | Delete stale or duplicate KuvaFleet-managed monitors when containers are destroyed, ignored, or already monitored |
 | `DEFAULT_GROUP` | `Standalone` | Category for containers without a compose project or `kuvafleet.group` label |
 | `DEFAULT_INTERVAL` | `60` | Default monitor check interval in seconds for containers without `kuvafleet.interval` (clamped to 5..2147483) |
-| `DEFAULT_INTEGRATIONS` | *(unset)* | Comma-separated Kuvasz integration IDs to attach by default (e.g. `slack:ops,discord:alerts`) |
+| `DEFAULT_INTEGRATIONS` | *(unset)* | Comma-separated Kuvasz integration IDs to attach by default (e.g. `slack:ops,discord:alerts`; unset or empty leaves Kuvasz's default/existing integrations untouched) |
 | `FAILURE_COUNT_THRESHOLD` | *(unset)* | Default consecutive failed checks before alerting (positive integer; unset uses Kuvasz's default) |
 | `TIMEOUT_MS` | *(unset)* | Default Docker check timeout in milliseconds (positive integer; unset uses Kuvasz's default) |
 | `IGNORE_CONTAINERS` | `kuvasz,kuvasz-db,kuvafleet` | Comma-separated names or wildcards (`*-dev,builder-*`). Unset keeps the default; an empty value ignores nothing |
@@ -113,6 +113,7 @@ Boolean variables (`AUTO_DEREGISTER`, `SKIP_BUILDX`, `SKIP_SABLIER`, `SKIP_EXITE
 - **Stopped / crashing containers:** KuvaFleet keeps them monitored so Kuvasz can flag them as **DOWN** and send alerts. Unmonitored one-shot containers that have already exited cleanly (`Exited (0)`) are skipped when `SKIP_EXITED_CLEAN=true`, unless opted in with `kuvafleet.ignore: "false"`.
 - **Destroyed containers (`docker rm`):** When `AUTO_DEREGISTER=true` (the default), KuvaFleet automatically deletes their monitors from Kuvasz on the next sync.
 - **Ignored containers:** When `AUTO_DEREGISTER=true` (the default), adding `kuvafleet.ignore: "true"` purges the monitor from Kuvasz.
+- **Duplicate monitors:** When `AUTO_DEREGISTER=true`, if multiple KuvaFleet-managed monitors exist for the same container on `KUVASZ_DOCKER_HOST`, KuvaFleet keeps the lowest-ID managed monitor and deletes the extras. If a hand-made monitor already exists for that container, KuvaFleet removes any KuvaFleet-managed duplicates and leaves the hand-made monitor intact.
 - **Ownership:** KuvaFleet deletes only monitors created by KuvaFleet, which carry `metaValues.managedBy: "kuvafleet"`. Monitors you created by hand in Kuvasz are never deleted, even for containers that are gone, stopped or ignored.
 - **Read-only monitors:** If Kuvasz manages monitors through its YAML configuration file, the REST API is read-only (HTTP 405). KuvaFleet cannot create or delete monitors in that mode.
 
@@ -158,7 +159,7 @@ services:
       kuvafleet.restart-alert: "false"
 ```
 
-KuvaFleet reconciles monitor labels (`kuvafleet.name`, `kuvafleet.group`, `kuvafleet.interval`, `kuvafleet.integrations`, `kuvafleet.failure-threshold`, `kuvafleet.timeout-ms`, `kuvafleet.metrics`, `kuvafleet.restart-alert`) and global defaults (`DEFAULT_GROUP`, `DEFAULT_INTERVAL`, `DEFAULT_INTEGRATIONS`, `FAILURE_COUNT_THRESHOLD`, `TIMEOUT_MS`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`) on existing KuvaFleet-managed monitors via `PATCH /api/v2/docker-monitors/{id}`, preserving uptime and metrics history. Hand-made monitors are never modified.
+KuvaFleet reconciles monitor labels (`kuvafleet.name`, `kuvafleet.group`, `kuvafleet.interval`, `kuvafleet.integrations`, `kuvafleet.failure-threshold`, `kuvafleet.timeout-ms`, `kuvafleet.metrics`, `kuvafleet.restart-alert`) and global defaults (`DEFAULT_GROUP`, `DEFAULT_INTERVAL`, `DEFAULT_INTEGRATIONS`, `FAILURE_COUNT_THRESHOLD`, `TIMEOUT_MS`, `METRICS_HISTORY_ENABLED`, `RESTART_ALERT_ENABLED`) on existing KuvaFleet-managed monitors via `PATCH /api/v2/docker-monitors/{id}`, preserving uptime and metrics history. Optional fields (`DEFAULT_INTEGRATIONS`, `FAILURE_COUNT_THRESHOLD`, `TIMEOUT_MS`) are omitted when unset so Kuvasz defaults and existing values are not overwritten (set `kuvafleet.integrations: ""` to explicitly clear integrations on a container). Hand-made monitors are never modified.
 
 ---
 
