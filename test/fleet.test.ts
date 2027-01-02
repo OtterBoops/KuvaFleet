@@ -82,10 +82,10 @@ describe("diffMonitor", () => {
     assert.deepEqual(patch, { name: "app", uptimeCheckInterval: 60 });
   });
 
-  it("resets removed integrations, failureCountThreshold, and timeoutMs labels to Kuvasz defaults when global defaults are unset", () => {
+  it("leaves Kuvasz defaults and global integrations untouched when neither label nor global default is set", () => {
     const patch = diffMonitor(
       managed(1, "app", {
-        integrations: ["slack:ops"],
+        integrations: ["slack:global"],
         failureCountThreshold: 5,
         timeoutMs: 12_000,
       }),
@@ -93,24 +93,23 @@ describe("diffMonitor", () => {
       basePlanConfig(),
     );
 
-    assert.deepEqual(patch, {
-      integrations: [],
-      failureCountThreshold: 1,
-      timeoutMs: 5000,
-    });
+    assert.equal(patch, null);
 
-    assert.equal(
-      diffMonitor(
-        managed(1, "app", {
-          integrations: [],
-          failureCountThreshold: 1,
-          timeoutMs: 5000,
-        }),
-        containerInfo("app"),
-        basePlanConfig(),
-      ),
-      null,
+    const explicitClear = diffMonitor(
+      managed(1, "app", {
+        integrations: ["slack:global"],
+        failureCountThreshold: 5,
+        timeoutMs: 12_000,
+      }),
+      containerInfo("app", { integrations: [] }),
+      basePlanConfig({ failureCountThreshold: 2, timeoutMs: 3000 }),
     );
+
+    assert.deepEqual(explicitClear, {
+      integrations: [],
+      failureCountThreshold: 2,
+      timeoutMs: 3000,
+    });
   });
 
   it("updates category when the existing monitor has a null category", () => {
@@ -253,5 +252,37 @@ describe("planMonitorSync", () => {
     assert.deepEqual(plan.stale, []);
     assert.deepEqual(plan.toUpdate, []);
     assert.equal(plan.monitored.size, 0);
+  });
+
+  it("deduplicates multiple managed monitors for the same container by keeping the lowest id", () => {
+    const monitors = [
+      managed(20, "app", { category: "OldGroup" }),
+      managed(10, "app", { category: "OldGroup" }),
+      managed(30, "app", { category: "NewGroup" }),
+    ];
+
+    const plan = planMonitorSync(monitors, [containerInfo("app", { groupName: "NewGroup" })], basePlanConfig());
+
+    assert.equal(plan.monitored.has("app"), true);
+    assert.deepEqual(plan.toUpdate, [{ id: 10, container: "app", patch: { category: "NewGroup" } }]);
+    assert.deepEqual(plan.stale, [
+      { id: 20, container: "app" },
+      { id: 30, container: "app" },
+    ]);
+  });
+
+  it("marks managed duplicates stale when a hand-made monitor exists for the same container", () => {
+    const handMade = dockerMonitor(5, "app", { name: "Manual", category: "Custom" });
+    const managedDup = managed(12, "app", { category: "OldGroup" });
+
+    for (const ordered of [
+      [handMade, managedDup],
+      [managedDup, handMade],
+    ]) {
+      const plan = planMonitorSync(ordered, [containerInfo("app", { groupName: "NewGroup" })], basePlanConfig());
+      assert.equal(plan.monitored.has("app"), true);
+      assert.deepEqual(plan.toUpdate, []);
+      assert.deepEqual(plan.stale, [{ id: 12, container: "app" }]);
+    }
   });
 });

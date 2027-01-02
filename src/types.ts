@@ -22,7 +22,6 @@ export interface KuvaszDockerHost {
 export interface KuvaszDockerMonitor {
   id: number;
   name: string;
-  displayName?: string | null;
   dockerHost: string;
   container: string;
   category?: string | null;

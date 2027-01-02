@@ -143,8 +143,22 @@ export const parseFlag = (name: string, raw: string | undefined, fallback: boole
   return fallback;
 };
 
+export const parseKuvaszUrl = (raw: string | undefined): string => {
+  const value = raw?.trim() || "http://kuvasz:8080";
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`Invalid KUVASZ_URL "${value}": must be a valid http:// or https:// URL.`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Unsupported KUVASZ_URL scheme "${parsed.protocol}" in "${value}" (supported: http://, https://).`);
+  }
+  return value;
+};
+
 export const loadConfig = (env: NodeJS.ProcessEnv = process.env): FleetConfig => {
-  const kuvaszUrl = env.KUVASZ_URL?.trim() || "http://kuvasz:8080";
+  const kuvaszUrl = parseKuvaszUrl(env.KUVASZ_URL);
   const kuvaszApiKey = env.KUVASZ_API_KEY?.trim();
 
   if (!kuvaszApiKey) {

@@ -3,8 +3,6 @@ import { ContainerInfo, FleetConfig, KuvaszDockerMonitor, MonitorPatch } from ".
 export const MANAGED_BY_VALUE = "kuvafleet";
 export const MIN_INTERVAL_SEC = 5;
 export const DEFAULT_INTERVAL_SEC = 60;
-export const DEFAULT_FAILURE_COUNT_THRESHOLD = 1;
-export const DEFAULT_TIMEOUT_MS = 5000;
 
 export interface MonitorPayloadInput {
   container: string;
@@ -120,17 +118,22 @@ export const diffMonitor = (monitor: KuvaszDockerMonitor, container: ContainerIn
   if (monitor.restartAlertEnabled !== undefined && monitor.restartAlertEnabled !== desired.restartAlertEnabled) {
     patch.restartAlertEnabled = desired.restartAlertEnabled;
   }
-  const desiredIntegrations = desired.integrations ?? [];
-  if (monitor.integrations !== undefined && !sameStringSet(monitor.integrations, desiredIntegrations)) {
-    patch.integrations = desiredIntegrations;
+  if (
+    desired.integrations !== undefined &&
+    monitor.integrations !== undefined &&
+    !sameStringSet(monitor.integrations, desired.integrations)
+  ) {
+    patch.integrations = desired.integrations;
   }
-  const desiredFailureCountThreshold = desired.failureCountThreshold ?? DEFAULT_FAILURE_COUNT_THRESHOLD;
-  if (monitor.failureCountThreshold !== undefined && monitor.failureCountThreshold !== desiredFailureCountThreshold) {
-    patch.failureCountThreshold = desiredFailureCountThreshold;
+  if (
+    desired.failureCountThreshold !== undefined &&
+    monitor.failureCountThreshold !== undefined &&
+    monitor.failureCountThreshold !== desired.failureCountThreshold
+  ) {
+    patch.failureCountThreshold = desired.failureCountThreshold;
   }
-  const desiredTimeoutMs = desired.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  if (monitor.timeoutMs !== undefined && monitor.timeoutMs !== desiredTimeoutMs) {
-    patch.timeoutMs = desiredTimeoutMs;
+  if (desired.timeoutMs !== undefined && monitor.timeoutMs !== undefined && monitor.timeoutMs !== desired.timeoutMs) {
+    patch.timeoutMs = desired.timeoutMs;
   }
 
   return Object.keys(patch).length > 0 ? patch : null;
@@ -147,6 +150,7 @@ export const planMonitorSync = (monitors: KuvaszDockerMonitor[], activeContainer
   const monitored = new Set<string>();
   const stale: StaleMonitor[] = [];
   const toUpdate: MonitorUpdate[] = [];
+  const matchedByContainer = new Map<string, KuvaszDockerMonitor[]>();
 
   for (const monitor of monitors) {
     if (monitor.dockerHost !== config.kuvaszDockerHost || !monitor.container) continue;
@@ -159,11 +163,34 @@ export const planMonitorSync = (monitors: KuvaszDockerMonitor[], activeContainer
       continue;
     }
 
-    monitored.add(container);
+    const group = matchedByContainer.get(container);
+    if (group) {
+      group.push(monitor);
+    } else {
+      matchedByContainer.set(container, [monitor]);
+    }
+  }
 
-    if (isManagedMonitor(monitor)) {
-      const patch = diffMonitor(monitor, desiredContainer, config);
-      if (patch) toUpdate.push({ id: monitor.id, container, patch });
+  for (const [container, group] of matchedByContainer) {
+    monitored.add(container);
+    const desiredContainer = activeByName.get(container)!;
+    const hasHandMade = group.some((m) => !isManagedMonitor(m));
+    const managedMonitors = group.filter(isManagedMonitor).sort((a, b) => a.id - b.id);
+
+    if (hasHandMade) {
+      for (const dup of managedMonitors) {
+        stale.push({ id: dup.id, container });
+      }
+      continue;
+    }
+
+    const [primary, ...duplicates] = managedMonitors;
+    if (primary) {
+      const patch = diffMonitor(primary, desiredContainer, config);
+      if (patch) toUpdate.push({ id: primary.id, container, patch });
+    }
+    for (const dup of duplicates) {
+      stale.push({ id: dup.id, container });
     }
   }
 

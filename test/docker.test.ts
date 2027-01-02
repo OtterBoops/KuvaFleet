@@ -119,6 +119,9 @@ describe("parseDockerTarget", () => {
     assert.throws(() => parseDockerTarget("unix:///var/run/docker%ZZ.sock"), /invalid percent-encoding/);
     assert.throws(() => parseDockerTarget("tcp://"), /missing hostname/);
     assert.throws(() => parseDockerTarget("http://:2375"), /Invalid Docker endpoint URL/);
+    assert.throws(() => parseDockerTarget("http://user:pass@docker-socket-proxy:2375"), /credentials in URL are not supported/);
+    assert.throws(() => parseDockerTarget("http://docker-socket-proxy:2375/api"), /URL paths are not supported/);
+    assert.throws(() => parseDockerTarget("tcp://docker-socket-proxy:2375?foo=1"), /query strings and fragments are not supported/);
   });
 });
 
@@ -589,6 +592,28 @@ describe("DockerClient.getContainers", () => {
     await assert.rejects(() => stub.client.getContainers(baseConfig()), /Docker API HTTP 500/);
   });
 
+  it("rejects when the response closes before the body finishes", async (t) => {
+    const socketPath = makeTestSocketPath();
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json", "content-length": "100" });
+      res.write('[{"Id":"a"');
+      res.destroy();
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    t.after(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await cleanupSocketPath(socketPath);
+    });
+
+    await assert.rejects(() => new DockerClient(socketPath).getContainers(baseConfig()), /aborted|closed|ECONNRESET|socket hang up/i);
+  });
+
+  it("rejects when the Docker endpoint is unreachable", async () => {
+    const missingSocket = makeTestSocketPath();
+    await assert.rejects(() => new DockerClient(missingSocket).getContainers(baseConfig()), /ENOENT|ECONNREFUSED/);
+  });
+
   it("requests containers over tcp:// and http:// endpoints", async (t) => {
     const requestUrls: string[] = [];
     const server = http.createServer((req, res) => {
@@ -847,5 +872,100 @@ describe("DockerClient.watchContainerEvents", () => {
       { status: "start", id: "tcp1", name: "proxy-ev", time: undefined },
       { status: "start", id: "tcp1", name: "proxy-ev", time: undefined },
     ]);
+  });
+
+  it("invokes onReconnect only on reconnects after a drop, skips invalid event shapes, and stops mid-chunk", async (t) => {
+    const socketPath = makeTestSocketPath();
+    const received: DockerContainerEvent[] = [];
+    const warnings: string[] = [];
+    t.mock.method(console, "warn", (message: string) => warnings.push(message));
+    let connections = 0;
+    let reconnects = 0;
+
+    const server = http.createServer((_req, res) => {
+      connections++;
+      res.writeHead(200, { "content-type": "application/json" });
+      if (connections === 1) {
+        res.end('"not-an-object"\n{"status":"start"}\n{"id":"only-id"}\n{"status":"start","id":"c1"}\n');
+      } else {
+        res.write('{"status":"die","id":"c2"}\n{"status":"destroy","id":"c3"}\n');
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+
+    const watcher = new DockerClient(socketPath).watchContainerEvents(
+      (ev) => {
+        received.push(ev);
+        if (ev.id === "c2") watcher.stop();
+      },
+      {
+        initialDelayMs: 15,
+        maxDelayMs: 50,
+        stableResetMs: 500,
+        onReconnect: () => {
+          reconnects++;
+        },
+      },
+    );
+    t.after(async () => {
+      watcher.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await cleanupSocketPath(socketPath);
+    });
+
+    await waitFor(() => received.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    assert.equal(reconnects, 1);
+    assert.deepEqual(
+      received.map((e) => e.id),
+      ["c1", "c2"],
+    );
+    assert.ok(warnings.some((w) => w.includes("non-object Docker event line")));
+    assert.ok(warnings.some((w) => w.includes("missing status or id")));
+  });
+
+  it("resets reconnect backoff after staying connected past stableResetMs", async (t) => {
+    const socketPath = makeTestSocketPath();
+    const connectTimes: number[] = [];
+
+    const server = http.createServer((_req, res) => {
+      connectTimes.push(Date.now());
+      const attempt = connectTimes.length;
+      if (attempt === 1) {
+        res.writeHead(500);
+        res.end("boom");
+        return;
+      }
+      if (attempt === 2) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.flushHeaders();
+        setTimeout(() => {
+          if (!res.destroyed) res.end();
+        }, 60);
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.flushHeaders();
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+
+    const watcher = new DockerClient(socketPath).watchContainerEvents(() => {}, {
+      initialDelayMs: 25,
+      maxDelayMs: 400,
+      stableResetMs: 30,
+    });
+    t.after(async () => {
+      watcher.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await cleanupSocketPath(socketPath);
+    });
+
+    await waitFor(() => connectTimes.length === 3);
+    // Attempt 1 failed -> delay became 50ms. Attempt 2 stayed open 60ms (> 30ms stableResetMs) -> reset back to 25ms.
+    const delayAfterStable = connectTimes[2] - (connectTimes[1] + 60);
+    assert.ok(delayAfterStable < 45, `expected reset backoff (~25ms), got ~${delayAfterStable}ms`);
   });
 });

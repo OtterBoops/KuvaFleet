@@ -61,6 +61,12 @@ services:
       # Optional: sync interval in seconds (default: 30, minimum: 5)
       - SYNC_INTERVAL=${SYNC_INTERVAL:-30}
 
+      # Optional: watch Docker /events for debounced instant syncs (default: true)
+      # - EVENTS_ENABLED=true
+
+      # Optional: trailing debounce window in ms for Docker event bursts (default: 2000, range 100..60000)
+      # - EVENT_DEBOUNCE_MS=2000
+
       # Optional: comma-separated ignore list (names or wildcards, default: kuvasz,kuvasz-db,kuvafleet)
       - IGNORE_CONTAINERS=kuvasz,kuvasz-db,kuvafleet,*-dev,builder-*
 

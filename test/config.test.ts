@@ -382,4 +382,19 @@ describe("loadConfig", () => {
       /Invalid unix:\/\/ Docker endpoint/,
     );
   });
+
+  it("validates KUVASZ_URL scheme and syntax", () => {
+    const httpsConfig = loadConfig({
+      KUVASZ_API_KEY: "secret-key-123456",
+      KUVASZ_URL: "https://kuvasz.example.com",
+    });
+    assert.equal(httpsConfig.kuvaszUrl, "https://kuvasz.example.com");
+
+    assert.throws(() => loadConfig({ KUVASZ_API_KEY: "secret-key-123456", KUVASZ_URL: "not a url" }), /Invalid KUVASZ_URL/);
+    assert.throws(() => loadConfig({ KUVASZ_API_KEY: "secret-key-123456", KUVASZ_URL: "kuvasz:8080" }), /Unsupported KUVASZ_URL scheme/);
+    assert.throws(
+      () => loadConfig({ KUVASZ_API_KEY: "secret-key-123456", KUVASZ_URL: "ftp://kuvasz:8080" }),
+      /Unsupported KUVASZ_URL scheme/,
+    );
+  });
 });

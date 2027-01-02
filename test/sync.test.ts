@@ -425,6 +425,47 @@ describe("createSyncFleet", () => {
 
     assert.deepEqual(events, ["update:1:drifted-a"]);
   });
+
+  it("recovers cleanly when getContainers or getMonitors throws and ignores calls after cancelPending", async () => {
+    let dockerCalls = 0;
+    const docker: DockerSource = {
+      async getContainers() {
+        dockerCalls++;
+        if (dockerCalls === 1) throw new Error("docker socket gone");
+        return [];
+      },
+    };
+    let kuvaszCalls = 0;
+    const kuvasz: KuvaszTarget = {
+      async verifyDockerHost() {},
+      async getMonitors() {
+        kuvaszCalls++;
+        if (kuvaszCalls === 1) throw new Error("kuvasz 503");
+        return [];
+      },
+      async deleteMonitor() {
+        return true;
+      },
+      async updateMonitor() {
+        return true;
+      },
+      async addMonitor() {
+        return 1;
+      },
+    };
+
+    const { syncFleet, getInFlight, cancelPending } = createSyncFleet(baseConfig(), docker, kuvasz);
+    await syncFleet();
+    assert.equal(getInFlight(), null);
+    await syncFleet();
+    assert.equal(getInFlight(), null);
+    assert.equal(dockerCalls, 2);
+    assert.equal(kuvaszCalls, 1);
+
+    cancelPending();
+    await syncFleet();
+    assert.equal(dockerCalls, 2);
+  });
 });
 
 describe("verifyDockerHostWithRetry", () => {
@@ -517,10 +558,29 @@ describe("verifyDockerHostWithRetry", () => {
     );
     assert.equal(transientAttempts, 2);
   });
+
+  it("aborts immediately during retry backoff when signal is aborted", async () => {
+    const controller = new AbortController();
+    let attempts = 0;
+
+    const promise = verifyDockerHostWithRetry(
+      async () => {
+        attempts++;
+        throw new Error("ECONNREFUSED");
+      },
+      { maxAttempts: 5, initialDelayMs: 60_000, signal: controller.signal },
+    );
+
+    setTimeout(() => controller.abort(new Error("Shutdown requested (SIGTERM)")), 10);
+
+    await assert.rejects(() => promise, /Shutdown requested/);
+    assert.equal(attempts, 1);
+  });
 });
 
 describe("createDebouncedSync", () => {
-  it("coalesces a burst of triggers into a single trailing sync", async (t) => {
+  it("coalesces a burst of triggers into a single trailing sync", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
     let runs = 0;
     const debounced = createDebouncedSync(async () => {
       runs++;
@@ -528,17 +588,20 @@ describe("createDebouncedSync", () => {
     t.after(() => debounced.stop());
 
     debounced.trigger();
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    t.mock.timers.tick(15);
     debounced.trigger();
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    t.mock.timers.tick(15);
     debounced.trigger();
 
     assert.equal(runs, 0);
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    t.mock.timers.tick(39);
+    assert.equal(runs, 0);
+    t.mock.timers.tick(1);
     assert.equal(runs, 1);
   });
 
-  it("forces a sync at maxWaitMs even when triggers arrive continuously", async (t) => {
+  it("forces a sync at maxWaitMs even when triggers arrive continuously", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
     let runs = 0;
     const debounced = createDebouncedSync(
       async () => {
@@ -553,13 +616,15 @@ describe("createDebouncedSync", () => {
     t.after(() => clearInterval(interval));
 
     debounced.trigger();
-    await new Promise((resolve) => setTimeout(resolve, 140));
+    t.mock.timers.tick(89);
+    assert.equal(runs, 0);
+    t.mock.timers.tick(1);
+    assert.equal(runs, 1);
     clearInterval(interval);
-
-    assert.ok(runs >= 1, `expected at least 1 sync by maxWaitMs, got ${runs}`);
   });
 
-  it("cancels a pending trigger when stopped", async () => {
+  it("cancels a pending trigger when stopped", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
     let runs = 0;
     const debounced = createDebouncedSync(async () => {
       runs++;
@@ -569,7 +634,7 @@ describe("createDebouncedSync", () => {
     debounced.stop();
     debounced.trigger();
 
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    t.mock.timers.tick(60);
     assert.equal(runs, 0);
   });
 });

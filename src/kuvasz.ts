@@ -33,10 +33,13 @@ export class KuvaszClient {
     const headers: Record<string, string> = { "X-API-KEY": this.config.kuvaszApiKey };
     if (init.method === "POST" || init.method === "PATCH") headers["Content-Type"] = "application/json";
 
+    const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const signal = init.signal ? AbortSignal.any([timeoutSignal, init.signal]) : timeoutSignal;
+
     const res = await fetch(`${base}${path}`, {
       ...init,
       headers,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal,
     });
     const bodyText = await res.text();
     if (!res.ok) {
@@ -51,8 +54,8 @@ export class KuvaszClient {
     }
   }
 
-  public async verifyDockerHost(): Promise<void> {
-    const body = await this.request<KuvaszDockerHost[]>("/api/v2/docker-hosts");
+  public async verifyDockerHost(signal?: AbortSignal): Promise<void> {
+    const body = await this.request<KuvaszDockerHost[]>("/api/v2/docker-hosts", signal ? { signal } : {});
     if (!Array.isArray(body)) {
       throw new Error("Kuvasz API returned a non-array docker-hosts response");
     }

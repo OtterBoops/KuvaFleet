@@ -48,6 +48,15 @@ export const parseDockerTarget = (endpoint: string): DockerTarget => {
   }
 
   if (parsed.protocol === "tcp:" || parsed.protocol === "http:") {
+    if (parsed.username || parsed.password) {
+      throw new Error(`Invalid ${parsed.protocol}// Docker endpoint "${endpoint}": credentials in URL are not supported`);
+    }
+    if (parsed.pathname && parsed.pathname !== "/") {
+      throw new Error(`Invalid ${parsed.protocol}// Docker endpoint "${endpoint}": URL paths are not supported`);
+    }
+    if (parsed.search || parsed.hash) {
+      throw new Error(`Invalid ${parsed.protocol}// Docker endpoint "${endpoint}": query strings and fragments are not supported`);
+    }
     const hostname = parsed.hostname.replace(/^\[(.*)\]$/, "$1");
     if (!hostname) {
       throw new Error(`Invalid ${parsed.protocol}// Docker endpoint "${endpoint}": missing hostname`);
@@ -79,6 +88,7 @@ export interface EventStreamOptions {
   initialDelayMs?: number;
   maxDelayMs?: number;
   stableResetMs?: number;
+  onReconnect?: () => void;
 }
 
 interface RawDockerEvent {
@@ -244,6 +254,7 @@ export class DockerClient {
     const stableResetMs = options.stableResetMs ?? DEFAULT_EVENT_STABLE_RESET_MS;
 
     let stopped = false;
+    let hasConnected = false;
     let reconnectDelay = initialDelayMs;
     let reconnectTimer: NodeJS.Timeout | null = null;
     let stableTimer: NodeJS.Timeout | null = null;
@@ -274,6 +285,7 @@ export class DockerClient {
     };
 
     const processEventLine = (line: string) => {
+      if (stopped) return;
       const trimmed = line.trim();
       if (!trimmed) return;
 
@@ -332,6 +344,11 @@ export class DockerClient {
           return;
         }
 
+        if (hasConnected) {
+          options.onReconnect?.();
+        }
+        hasConnected = true;
+
         stableTimer = setTimeout(() => {
           stableTimer = null;
           if (!stopped && !settled) {
@@ -349,6 +366,7 @@ export class DockerClient {
           buffer = lines.pop() ?? "";
 
           for (const line of lines) {
+            if (stopped || settled) return;
             processEventLine(line);
           }
         });
@@ -365,6 +383,11 @@ export class DockerClient {
       });
 
       activeReq = req;
+      if ("hostname" in this.target) {
+        req.on("socket", (socket) => {
+          socket.setKeepAlive(true, 30_000);
+        });
+      }
       req.on("error", (err) => settle(`Docker events request error: ${err.message}`));
       req.on("close", () => {
         if (!activeRes) settle("Docker events request closed");

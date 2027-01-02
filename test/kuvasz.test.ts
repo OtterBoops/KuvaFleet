@@ -199,6 +199,14 @@ describe("KuvaszClient.getMonitors", () => {
     const client = new KuvaszClient(baseConfig(stub.url));
     await assert.rejects(() => client.getMonitors(), /Kuvasz API HTTP 401/);
   });
+
+  it("rejects when docker-monitors returns a non-array payload", async (t) => {
+    const stub = await startStub((_req, res) => json(res, 200, { monitors: [] }));
+    t.after(stub.close);
+
+    const client = new KuvaszClient(baseConfig(stub.url));
+    await assert.rejects(() => client.getMonitors(), /non-array docker-monitors response/);
+  });
 });
 
 describe("KuvaszClient.addMonitor", () => {
@@ -412,5 +420,16 @@ describe("KuvaszClient.deleteMonitor", () => {
       () => client.deleteMonitor(7, "old-app"),
       (err) => err instanceof KuvaszApiError && err.status === 405,
     );
+  });
+
+  it("returns null/false on network errors for addMonitor, updateMonitor, and deleteMonitor", async () => {
+    const stub = await startStub((_req, res) => json(res, 200, {}));
+    const unreachableUrl = stub.url;
+    await stub.close();
+
+    const client = new KuvaszClient(baseConfig(unreachableUrl));
+    assert.equal(await client.addMonitor({ name: "app", ignored: false, groupName: "Standalone" }), null);
+    assert.equal(await client.updateMonitor(7, { category: "Ops" }, "app"), false);
+    assert.equal(await client.deleteMonitor(7, "app"), false);
   });
 });

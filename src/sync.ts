@@ -20,10 +20,26 @@ export interface KuvaszTarget {
 export interface VerifyRetryOptions {
   maxAttempts?: number;
   initialDelayMs?: number;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  signal?: AbortSignal;
 }
 
-const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("Aborted"));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 
 const isNonRetryableVerifyError = (err: unknown): boolean => isFatalKuvaszError(err) || err instanceof DockerHostNotConfiguredError;
 
@@ -31,19 +47,23 @@ export const verifyDockerHostWithRetry = async (verify: () => Promise<void>, opt
   const maxAttempts = options.maxAttempts ?? DEFAULT_VERIFY_MAX_ATTEMPTS;
   const initialDelayMs = options.initialDelayMs ?? DEFAULT_VERIFY_INITIAL_DELAY_MS;
   const sleep = options.sleep ?? defaultSleep;
+  const { signal } = options;
 
   let delayMs = initialDelayMs;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error("Aborted");
+    }
     try {
       await verify();
       return;
     } catch (err) {
-      if (isNonRetryableVerifyError(err) || attempt >= maxAttempts) {
+      if (signal?.aborted || isNonRetryableVerifyError(err) || attempt >= maxAttempts) {
         throw err;
       }
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[kuvafleet] Kuvasz startup check failed (attempt ${attempt}/${maxAttempts}): ${msg}. Retrying in ${delayMs}ms...`);
-      await sleep(delayMs);
+      await sleep(delayMs, signal);
       delayMs *= 2;
     }
   }
@@ -88,8 +108,9 @@ export const createSyncFleet = (config: FleetConfig, docker: DockerSource, kuvas
   };
 
   const syncFleet = (): Promise<void> => {
+    if (cancelled) return Promise.resolve();
     if (inFlight) {
-      if (!cancelled) pendingResync = true;
+      pendingResync = true;
       return inFlight;
     }
 
